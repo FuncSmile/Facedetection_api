@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+face/
+env/
+
+# Local environment / secrets
+.env
+.env.*
+!.env.example
+
+# Runtime data
+data/
+uploads/
+models_weights/*.onnx
+models_weights/*.part
+*.db
+*.db-wal
+*.db-shm
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

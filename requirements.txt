@@ -1,0 +1,19 @@
+# Web API
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+python-multipart>=0.0.9
+
+# Database / validation
+sqlalchemy>=2.0,<3.0
+pydantic>=2.9,<3.0
+pydantic-settings>=2.3,<3.0
+python-dotenv>=1.0
+
+# Security
+cryptography>=42
+
+# Computer vision / face recognition
+numpy>=1.26
+opencv-python>=4.9
+deepface>=0.0.93
+tf-keras>=2.15
