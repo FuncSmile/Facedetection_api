@@ -9,7 +9,7 @@ from sqlalchemy import func, select, text
 
 from app.api.deps import DbSession
 from app.config import settings
-from app.models import Camera
+from app.models import Camera, Organization
 from app.schemas import HealthResponse
 from app.services.face_engine import get_face_engine
 from app.utils import utcnow
@@ -33,6 +33,7 @@ def health_check(request: Request, db: DbSession) -> HealthResponse:
     cache = engine.store.stats()
 
     cameras_total = db.scalar(select(func.count(Camera.id))) or 0
+    organizations_total = db.scalar(select(func.count(Organization.id))) or 0
     engine_error = engine.error
     healthy = database == "ok" and engine_error is None
 
@@ -51,5 +52,6 @@ def health_check(request: Request, db: DbSession) -> HealthResponse:
         cameras_total=int(cameras_total),
         cameras_online=int(counts.get("online", 0)),
         cameras_reconnecting=int(counts.get("reconnecting", 0)),
+        organizations_total=int(organizations_total),
         time=utcnow(),
     )

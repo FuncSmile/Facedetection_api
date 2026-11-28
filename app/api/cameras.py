@@ -9,12 +9,12 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.api.deps import DbSession, ManagerDep
 from app.config import settings
 from app.database import SessionLocal
-from app.models import Camera
+from app.models import Camera, DetectionLog, Organization
 from app.schemas import (
     BrandInfo,
     BrandListResponse,
@@ -47,6 +47,7 @@ def _to_out(camera: Camera, manager: StreamManager) -> CameraOut:
     runtime = manager.runtime(camera.id)
     return CameraOut(
         id=camera.id,
+        organization_id=camera.organization_id,
         location_name=camera.location_name,
         brand=camera.brand,
         source_type=camera.source_type,  # type: ignore[arg-type]
@@ -54,6 +55,7 @@ def _to_out(camera: Camera, manager: StreamManager) -> CameraOut:
         port=camera.port,
         username=camera.username,
         device_index=camera.device_index,
+        alert_on_unknown=camera.alert_on_unknown,
         is_active=camera.is_active,
         is_webcam=camera.source_type == "webcam",
         display_url=display_camera_url(camera),
@@ -206,6 +208,19 @@ async def create_camera(
     db: DbSession,
     manager: ManagerDep,
 ) -> CameraOut:
+    # Validate organization_id if provided.  SECURITY organizations default to
+    # alerting on unknown faces unless the client explicitly overrides it.
+    alert_on_unknown = payload.alert_on_unknown
+    if payload.organization_id is not None:
+        org = db.get(Organization, payload.organization_id)
+        if org is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Organization with id {payload.organization_id} does not exist.",
+            )
+        if "alert_on_unknown" not in payload.model_fields_set:
+            alert_on_unknown = org.category == "SECURITY"
+
     try:
         prepared = prepare_camera_source(
             brand=payload.brand,
@@ -241,6 +256,7 @@ async def create_camera(
             )
 
     camera = Camera(
+        organization_id=payload.organization_id,
         location_name=payload.location_name.strip(),
         brand=payload.brand,
         source_type=prepared.source_type,
@@ -250,6 +266,7 @@ async def create_camera(
         password_encrypted=encrypt_secret(prepared.password),
         rtsp_url=prepared.base_url,
         device_index=prepared.device_index,
+        alert_on_unknown=alert_on_unknown,
         is_active=payload.is_active,
     )
 
@@ -283,8 +300,17 @@ async def create_camera(
     summary="List cameras with live worker status",
     dependencies=[Depends(require_api_key)],
 )
-def list_cameras(db: DbSession, manager: ManagerDep) -> CameraListResponse:
-    cameras = db.execute(select(Camera).order_by(Camera.created_at.desc(), Camera.id.desc())).scalars().all()
+def list_cameras(
+    db: DbSession,
+    manager: ManagerDep,
+    organization_id: Annotated[int | None, Query(ge=1)] = None,
+) -> CameraListResponse:
+    query = select(Camera)
+    if organization_id is not None:
+        query = query.where(Camera.organization_id == organization_id)
+    cameras = db.execute(
+        query.order_by(Camera.created_at.desc(), Camera.id.desc())
+    ).scalars().all()
     return CameraListResponse(
         items=[_to_out(camera, manager) for camera in cameras],
         total=len(cameras),
@@ -364,6 +390,9 @@ def delete_camera(camera_id: int, db: DbSession, manager: ManagerDep) -> Respons
     manager.remove_camera(camera.id)
 
     try:
+        # Delete history explicitly: databases migrated from the single-tenant
+        # schema may not have the ON DELETE CASCADE constraint yet.
+        db.execute(delete(DetectionLog).where(DetectionLog.camera_id == camera.id))
         db.delete(camera)
         db.commit()
     except Exception:

@@ -12,11 +12,17 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 
 from app.api.deps import DbSession, EngineDep, ManagerDep
 from app.config import settings
-from app.models import FaceEmbedding, User
+from app.models import (
+    USER_STATUS_TAGS,
+    DetectionLog,
+    FaceEmbedding,
+    Organization,
+    User,
+)
 from app.schemas import EmbeddingOut, UserDetailOut, UserListResponse, UserOut
 from app.security import rate_limit, require_api_key, require_api_key_flexible
 from app.services import storage
@@ -29,6 +35,9 @@ router = APIRouter(prefix="/users", tags=["Users"])
 MAX_ENROLLMENT_FILES = 6
 # Guard against decompression bombs while still allowing high-resolution phones.
 MAX_IMAGE_PIXELS = 40_000_000
+
+# Valid status_tag values accepted during enrollment / update.
+_VALID_STATUS_TAGS = set(USER_STATUS_TAGS)
 
 
 class EnrollmentError(Exception):
@@ -135,6 +144,23 @@ def _embedding_json(embedding: np.ndarray) -> str:
     return json.dumps(values, separators=(",", ":"))
 
 
+def _normalize_metadata_json(raw: str | None) -> str | None:
+    """Validate optional subject metadata and store canonical compact JSON."""
+    if raw is None:
+        return None
+    candidate = raw.strip()
+    if not candidate:
+        return None
+    try:
+        parsed = json.loads(candidate)
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="metadata_json must contain valid JSON.",
+        ) from None
+    return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+
+
 def _embedding_out(user_id: int, embedding: FaceEmbedding) -> EmbeddingOut:
     image_url = None
     if embedding.image_path:
@@ -152,9 +178,12 @@ def _embedding_out(user_id: int, embedding: FaceEmbedding) -> EmbeddingOut:
 def _user_out(user: User, embedding_count: int) -> UserOut:
     return UserOut(
         id=user.id,
+        organization_id=user.organization_id,
         name=user.name,
         role_or_status=user.role_or_status,
+        status_tag=user.status_tag,
         additional_info=user.additional_info,
+        metadata_json=user.metadata_json,
         embedding_count=embedding_count,
         created_at=user.created_at,
     )
@@ -198,6 +227,9 @@ async def register_user(
         str | None,
         Form(description="Optional comma-separated labels, e.g. front,left,right"),
     ] = None,
+    organization_id: Annotated[int | None, Form()] = None,
+    status_tag: Annotated[str | None, Form(max_length=32)] = None,
+    metadata_json: Annotated[str | None, Form(max_length=5000)] = None,
 ) -> UserDetailOut:
     clean_name = name.strip()
     if not clean_name:
@@ -211,6 +243,28 @@ async def register_user(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Upload between 1 and {MAX_ENROLLMENT_FILES} face photos.",
         )
+
+    # Validate organization_id if provided.
+    if organization_id is not None:
+        org = db.get(Organization, organization_id)
+        if org is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Organization with id {organization_id} does not exist.",
+            )
+
+    # Validate status_tag if provided.
+    resolved_tag = "REGISTERED"
+    if status_tag is not None:
+        upper_tag = status_tag.strip().upper()
+        if upper_tag not in _VALID_STATUS_TAGS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid status_tag. Choose from: {', '.join(sorted(_VALID_STATUS_TAGS))}",
+            )
+        resolved_tag = upper_tag
+
+    normalized_metadata = _normalize_metadata_json(metadata_json)
 
     raw_files: list[bytes] = []
     for index, upload in enumerate(files, start=1):
@@ -256,9 +310,12 @@ async def register_user(
         ) from exc
 
     user = User(
+        organization_id=organization_id,
         name=clean_name,
         role_or_status=(role_or_status or "Umum").strip() or "Umum",
+        status_tag=resolved_tag,
         additional_info=(additional_info or "").strip() or None,
+        metadata_json=normalized_metadata or "{}",
     )
 
     try:
@@ -311,6 +368,8 @@ async def register_user(
 def list_users(
     db: DbSession,
     search: Annotated[str | None, Query(max_length=120)] = None,
+    organization_id: Annotated[int | None, Query(ge=1)] = None,
+    status_tag: Annotated[str | None, Query(max_length=32)] = None,
     skip: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> UserListResponse:
@@ -320,6 +379,10 @@ def list_users(
         filters.append(
             or_(User.name.ilike(pattern), User.role_or_status.ilike(pattern))
         )
+    if organization_id is not None:
+        filters.append(User.organization_id == organization_id)
+    if status_tag is not None:
+        filters.append(User.status_tag == status_tag.strip().upper())
 
     total = db.scalar(select(func.count(User.id)).where(*filters)) or 0
     rows = db.execute(
@@ -391,6 +454,14 @@ def delete_user(user_id: int, db: DbSession, manager: ManagerDep) -> Response:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     try:
+        # Explicit cleanup keeps deletion correct on databases migrated from the
+        # older schema, where the foreign-key actions may not exist yet.
+        db.execute(
+            update(DetectionLog)
+            .where(DetectionLog.user_id == user.id)
+            .values(user_id=None)
+        )
+        db.execute(delete(FaceEmbedding).where(FaceEmbedding.user_id == user.id))
         db.delete(user)
         db.commit()
     except Exception:

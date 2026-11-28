@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="id">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SentraVision — Live Monitor</title>
+    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+        globalThis.tailwind = globalThis.tailwind || {};
+        globalThis.tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        'success': '#15803D',
+                        'on-success': '#FFFFFF',
+                        'success-container': '#DCFCE7',
+                        'on-success-container': '#14532D',
+                        'warning': '#B45309',
+                        'on-warning': '#FFFFFF',
+                        'warning-container': '#FEF3C7',
+                        'on-warning-container': '#78350F',
+                        'light-primary': '#0037B0',
+                        'light-on-primary': '#FFFFFF',
+                        'light-primary-container': '#1D4ED8',
+                        'light-on-primary-container': '#CAD3FF',
+                        'light-secondary': '#4D5B94',
+                        'light-on-secondary': '#FFFFFF',
+                        'light-secondary-container': '#B0BEFE',
+                        'light-on-secondary-container': '#3D4C83',
+                        'light-tertiary': '#7F2500',
+                        'light-on-tertiary': '#FFFFFF',
+                        'light-tertiary-container': '#A73400',
+                        'light-on-tertiary-container': '#FFC9B7',
+                        'light-error': '#BA1A1A',
+                        'light-on-error': '#FFFFFF',
+                        'light-error-container': '#FFDAD6',
+                        'light-on-error-container': '#93000A',
+                        'light-background': '#FAF8FF',
+                        'light-on-background': '#1A1B23',
+                        'light-surface': '#FAF8FF',
+                        'light-surface-dim': '#D9D9E5',
+                        'light-surface-bright': '#FAF8FF',
+                        'light-surface-container-lowest': '#FFFFFF',
+                        'light-surface-container-low': '#F3F2FE',
+                        'light-surface-container': '#EDEDF9',
+                        'light-surface-container-high': '#E8E7F3',
+                        'light-surface-container-highest': '#E2E1ED',
+                        'light-on-surface': '#1A1B23',
+                        'light-surface-variant': '#E0E1F4',
+                        'light-on-surface-variant': '#434655',
+                        'light-outline': '#747686',
+                        'light-outline-variant': '#C4C5D7',
+                        'light-inverse-surface': '#2E3039',
+                        'light-inverse-on-surface': '#F0F0FB',
+                        'light-inverse-primary': '#B7C4FF',
+                        'light-shadow': '#000000',
+                        'light-scrim': '#000000',
+                        'dark-primary': '#B7C4FF',
+                        'dark-on-primary': '#002682',
+                        'dark-primary-container': '#1D4ED8',
+                        'dark-on-primary-container': '#CAD3FF',
+                        'dark-secondary': '#B7C4FF',
+                        'dark-on-secondary': '#1D2C63',
+                        'dark-secondary-container': '#35437B',
+                        'dark-on-secondary-container': '#A4B2F1',
+                        'dark-tertiary': '#FFB59C',
+                        'dark-on-tertiary': '#5C1900',
+                        'dark-tertiary-container': '#A73400',
+                        'dark-on-tertiary-container': '#FFC9B7',
+                        'dark-error': '#FFB4AB',
+                        'dark-on-error': '#690005',
+                        'dark-error-container': '#93000A',
+                        'dark-on-error-container': '#FFDAD6',
+                        'dark-background': '#11131B',
+                        'dark-on-background': '#E2E1ED',
+                        'dark-surface': '#11131B',
+                        'dark-surface-dim': '#11131B',
+                        'dark-surface-bright': '#373942',
+                        'dark-surface-container-lowest': '#0C0E16',
+                        'dark-surface-container-low': '#1A1B23',
+                        'dark-surface-container': '#1E1F27',
+                        'dark-surface-container-high': '#282932',
+                        'dark-surface-container-highest': '#33343D',
+                        'dark-on-surface': '#E2E1ED',
+                        'dark-surface-variant': '#434655',
+                        'dark-on-surface-variant': '#C4C5D7',
+                        'dark-outline': '#8E90A0',
+                        'dark-outline-variant': '#434655',
+                        'dark-inverse-surface': '#E2E1ED',
+                        'dark-inverse-on-surface': '#2E3039',
+                        'dark-inverse-primary': '#2151DA',
+                        'dark-shadow': '#000000',
+                        'dark-scrim': '#000000',
+                    },
+                    borderRadius: {
+                        'sm': '4px',
+                        'DEFAULT': '8px',
+                        'md': '10px',
+                        'lg': '14px',
+                        'xl': '20px',
+                        'full': '9999px',
+                    },
+                    spacing: {
+                        'gutter-xs': '4px',
+                        'gutter-sm': '8px',
+                        'gutter-md': '16px',
+                        'gutter-lg': '24px',
+                        'gutter-xl': '32px',
+                        'section': '40px',
+                        'page-margin': '24px',
+                    },
+                    fontFamily: {
+                        'display': ['"Alata"', 'sans-serif'],
+                        'headline': ['"Alata"', 'sans-serif'],
+                        'title': ['"Instrument Sans"', 'sans-serif'],
+                        'body': ['"Instrument Sans"', 'sans-serif'],
+                        'label': ['"Instrument Sans"', 'sans-serif'],
+                        'mono': ['"Source Code Pro"', 'monospace'],
+                    },
+                    fontSize: {
+                        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '400' }],
+                        'display-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '400' }],
+                        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.2px', fontWeight: '400' }],
+                        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '400' }],
+                        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+                        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+                        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+                        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+                        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+                        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+                        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+                        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+                        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+                        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+                    },
+                    transitionDuration: {
+                        'state-change': '100ms',
+                        'surface-enter': '200ms',
+                        'surface-exit': '150ms',
+                    },
+                    transitionDelay: {
+                        'state-change': '0ms',
+                        'surface-enter': '0ms',
+                        'surface-exit': '0ms',
+                    },
+                    transitionTimingFunction: {
+                        'state-change': 'ease-out',
+                        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+                        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+                    },
+                },
+            },
+        };
+        if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+    </script>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Instrument+Sans:wght@400;500;600;700&amp;family=Source+Code+Pro:wght@400;500;600&amp;display=swap"
+        rel="stylesheet">
+    <link
+        href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block"
+        rel="stylesheet">
+    <style>
+        .material-symbols-outlined,
+        .material-symbols-rounded,
+        .material-symbols-sharp,
+        .material-icons {
+            display: inline-block;
+            width: 1em;
+            height: 1em;
+            line-height: 1 !important;
+            box-sizing: content-box;
+            overflow: hidden;
+            white-space: nowrap;
+            direction: ltr;
+            vertical-align: middle;
+        }
+    </style>
+</head>
+
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+    <div class="min-h-[1024px] grid grid-cols-1 lg:grid-cols-12" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+        <!-- Kolom Kiri: Area Video Live / Webcam / RTSP -->
+        <main class="lg:col-span-8 flex flex-col gap-gutter-lg p-gutter-lg lg:p-gutter-xl">
+            <!-- Header Aplikasi & Pemilih Sumber Video -->
+            <header class="flex flex-wrap items-center justify-between gap-gutter-md">
+                <div class="flex items-center gap-gutter-sm">
+                    <div
+                        class="w-10 h-10 rounded-md bg-light-primary text-light-on-primary flex items-center justify-center">
+                        <span class="material-symbols-outlined text-title-lg" aria-hidden="true">shield_person</span>
+                    </div>
+                    <div>
+                        <h1 data-design-text-token="headline-md"
+                            class="font-headline text-headline-md text-light-on-surface">SentraVision</h1>
+                        <p data-design-text-token="body-sm"
+                            class="font-body text-body-sm text-light-on-surface-variant">Sistem Pemantauan Video
+                            Langsung &amp; Deteksi Person</p>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-gutter-sm">
+                    <!-- Pemilih Sumber: RTSP / Webcam -->
+                    <div class="inline-flex items-center p-gutter-xs rounded-md bg-light-surface-container border border-light-outline-variant gap-gutter-xs"
+                        role="group" aria-label="Sumber Video">
+                        <button type="button" id="btn-source-rtsp" onclick="switchSource(&#39;rtsp&#39;)"
+                            class="px-gutter-sm py-gutter-xs rounded-sm bg-light-primary text-light-on-primary transition-colors duration-state-change ease-state-change cursor-pointer">
+                            <span data-design-text-token="label-md" class="font-label text-label-md">RTSP Stream</span>
+                        </button>
+                        <button type="button" id="btn-source-webcam" onclick="switchSource(&#39;webcam&#39;)"
+                            class="px-gutter-sm py-gutter-xs rounded-sm bg-transparent text-light-on-surface-variant hover:bg-light-surface-container-high transition-colors duration-state-change ease-state-change cursor-pointer">
+                            <span data-design-text-token="label-md" class="font-label text-label-md">Webcam Lokal</span>
+                        </button>
+                    </div>
+
+                    <!-- COMPONENT: badge-success -->
+                    <span data-component-id="badge-success" data-component-type="badge" data-component-variant="success"
+                        role="status"
+                        class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container">
+                        <span class="w-2 h-2 rounded-full bg-success" aria-hidden="true"></span>
+                        <span data-design-text-token="label-sm" class="font-label text-label-sm tabular-nums">LIVE • 30
+                            FPS</span>
+                    </span>
+                </div>
+            </header>
+
+            <!-- Kontainer Utama VIDEO LIVE / Webcam / RTSP -->
+            <section aria-label="Video Live Stream" class="flex flex-col gap-gutter-md">
+                <div
+                    class="relative w-full aspect-video rounded-lg overflow-hidden border border-light-outline-variant bg-light-inverse-surface shadow-sm">
+                    <img src="https://lh3.googleusercontent.com/aida/ALJJyrCSxGBLp7Z8TvcBXkOXaQgCshu38_iW9Y8VsEqBxmH6HtTUziP_pXdivmE2zkgHCJvAdXVgSRkeb0PLTauUuBM3Ftcm4yi2vGUQ6fSBGj1cdP7xwQ7NK7R83uKMlymREgIdkf1p9AnvKW0MfbtrLI4vBENiHz8FgmE1P1-b-ghB_czzQSqpiZ7UhCSSb-tbUfcAuTtl_czNmDCV1Ev-hv2hQxEM9tZ7s0s6XdHTCAun961kzvt5RO4e"
+                        alt="Tampilan kamera langsung Lobby Utama dengan deteksi person"
+                        class="w-full h-full object-cover">
+
+                    <!-- Overlay Info Kamera Kiri Atas -->
+                    <div
+                        class="absolute top-gutter-sm left-gutter-sm flex items-center gap-gutter-sm bg-light-inverse-surface text-light-inverse-on-surface px-gutter-sm py-gutter-xs rounded-md">
+                        <span class="material-symbols-outlined text-body-md" aria-hidden="true">videocam</span>
+                        <span id="stream-label-top" data-design-text-token="mono-md"
+                            class="font-mono text-mono-md tabular-nums">CAM-01 • LOBBY UTAMA</span>
+                    </div>
+
+                    <!-- Overlay Waktu Kanan Atas -->
+                    <div
+                        class="absolute top-gutter-sm right-gutter-sm bg-light-inverse-surface text-light-inverse-on-surface px-gutter-sm py-gutter-xs rounded-md">
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums">27 NOV 2026 •
+                            20:50:13 WIB</span>
+                    </div>
+
+                    <!-- Bounding Box Deteksi AI pada Person -->
+                    <div aria-hidden="true"
+                        class="absolute top-[27%] left-[21%] w-[15%] h-[50%] border-2 border-light-primary rounded-md pointer-events-none">
+                        <div
+                            class="inline-flex items-center gap-gutter-xs bg-light-primary text-light-on-primary px-gutter-sm py-gutter-xs rounded-sm -mt-7 whitespace-nowrap">
+                            <span class="material-symbols-outlined text-body-sm" aria-hidden="true">face</span>
+                            <span data-design-text-token="label-sm" class="font-label text-label-sm tabular-nums">Budi
+                                Santoso • 98.4%</span>
+                        </div>
+                    </div>
+
+                    <!-- Bilah Kontrol Video Bawah -->
+                    <div
+                        class="absolute inset-x-0 bottom-0 bg-light-inverse-surface text-light-inverse-on-surface px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm">
+                        <div class="flex items-center gap-gutter-sm">
+                            <span class="w-2.5 h-2.5 rounded-full bg-success" aria-hidden="true"></span>
+                            <span id="stream-url-display" data-design-text-token="mono-md"
+                                class="font-mono text-mono-md tabular-nums">VIDEO LIVE •
+                                rtsp://192.168.1.40:554/stream1</span>
+                        </div>
+                        <div class="flex items-center gap-gutter-xs">
+                            <button type="button" aria-label="Jeda atau Putar Video"
+                                class="p-gutter-xs rounded hover:bg-light-on-surface-variant transition-colors duration-state-change ease-state-change cursor-pointer">
+                                <span class="material-symbols-outlined text-title-md" aria-hidden="true">pause</span>
+                            </button>
+                            <button type="button" aria-label="Ambil Tangkapan Layar"
+                                class="p-gutter-xs rounded hover:bg-light-on-surface-variant transition-colors duration-state-change ease-state-change cursor-pointer">
+                                <span class="material-symbols-outlined text-title-md"
+                                    aria-hidden="true">photo_camera</span>
+                            </button>
+                            <button type="button" aria-label="Layar Penuh"
+                                class="p-gutter-xs rounded hover:bg-light-on-surface-variant transition-colors duration-state-change ease-state-change cursor-pointer">
+                                <span class="material-symbols-outlined text-title-md"
+                                    aria-hidden="true">fullscreen</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Ringkasan Telemetri Aliran Video -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
+                    <div
+                        class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-md flex items-center justify-between">
+                        <div>
+                            <p data-design-text-token="body-sm"
+                                class="font-body text-body-sm text-light-on-surface-variant">Resolusi Aliran</p>
+                            <p data-design-text-token="title-md"
+                                class="font-mono text-title-md text-light-on-surface tabular-nums">1920 × 1080</p>
+                        </div>
+                        <span class="material-symbols-outlined text-headline-md text-light-primary"
+                            aria-hidden="true">hd</span>
+                    </div>
+                    <div
+                        class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-md flex items-center justify-between">
+                        <div>
+                            <p data-design-text-token="body-sm"
+                                class="font-body text-body-sm text-light-on-surface-variant">Latensi Jaringan</p>
+                            <p data-design-text-token="title-md"
+                                class="font-mono text-title-md text-light-on-surface tabular-nums">42 ms</p>
+                        </div>
+                        <span class="material-symbols-outlined text-headline-md text-light-primary"
+                            aria-hidden="true">speed</span>
+                    </div>
+                    <div
+                        class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-md flex items-center justify-between">
+                        <div>
+                            <p data-design-text-token="body-sm"
+                                class="font-body text-body-sm text-light-on-surface-variant">Objek Terdeteksi</p>
+                            <p data-design-text-token="title-md"
+                                class="font-mono text-title-md text-light-on-surface tabular-nums">1 Person Aktif</p>
+                        </div>
+                        <span class="material-symbols-outlined text-headline-md text-success"
+                            aria-hidden="true">person_search</span>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- Kolom Kanan: Panel Detail Person yang Terdeteksi & Menu Aksi -->
+        <aside
+            class="lg:col-span-4 min-h-[1024px] bg-light-surface-container-low border-t lg:border-t-0 lg:border-l border-light-outline-variant p-gutter-lg flex flex-col justify-between gap-gutter-lg"
+            data-stitch-vh="min-h-[1024px]===min-h-screen">
+            <div class="flex flex-col gap-gutter-lg">
+                <!-- Judul Panel Kanan -->
+                <header
+                    class="flex items-center justify-between gap-gutter-sm pb-gutter-md border-b border-light-outline-variant">
+                    <div>
+                        <h2 data-design-text-token="headline-md"
+                            class="font-headline text-headline-md text-light-on-surface">Detail Person yang Terdeteksi
+                        </h2>
+                        <p data-design-text-token="body-sm"
+                            class="font-body text-body-sm text-light-on-surface-variant">Pembaruan pengenalan wajah
+                            otomatis</p>
+                    </div>
+                    <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric"
+                        role="status" aria-label="3 riwayat deteksi"
+                        class="inline-flex items-center justify-center min-w-7 h-7 px-gutter-xs rounded-full bg-light-primary text-light-on-primary">
+                        <span data-design-text-token="label-sm" class="font-label text-label-sm tabular-nums">3</span>
+                    </span>
+                </header>
+
+                <!-- COMPONENT: card-elevated (Kartu Detail Person Utama) -->
+                <article id="active-person-card" data-component-id="card-elevated" data-component-type="card"
+                    data-component-variant="elevated"
+                    class="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col gap-gutter-md">
+                    <header class="flex items-center justify-between gap-gutter-sm">
+                        <div class="flex items-center gap-gutter-md">
+                            <img id="person-avatar"
+                                src="https://lh3.googleusercontent.com/aida/ALJJyrCHef7gIt0NCuSNPu7qr8rmX7FZraE8LKL7TjM8i6jtOpw-jlo-ZunL1DThTBx2F2i9hpK4zciouoaB4j-S7s93vObRwHqX05KOy637LlFI-tErfR3pHT90tyDshbPMGEdvP6Ts9J2skOBipLuAzkqAkzvS2WkXYFjuC6P5hPvIvz2UTAxGFKuYzz2TOHH47VAgtH1uXVNR8YwLhkcRrsYUFD54FgFsxB9T7UXEAx6xQ8T7XsMM97trFryJple1EYQ"
+                                alt="Foto Budi Santoso"
+                                class="w-14 h-14 rounded-full object-cover border border-light-outline-variant">
+                            <div>
+                                <h3 id="person-name" data-design-text-token="title-lg"
+                                    class="font-title text-title-lg text-light-on-surface">Budi Santoso</h3>
+                                <p id="person-role" data-design-text-token="body-sm"
+                                    class="font-body text-body-sm text-light-on-surface-variant">Karyawan Terdaftar</p>
+                            </div>
+                        </div>
+                        <span id="person-status-badge"
+                            class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container">
+                            <span data-design-text-token="label-sm"
+                                class="font-label text-label-sm">Terverifikasi</span>
+                        </span>
+                    </header>
+
+                    <!-- Tingkat Kepercayaan AI -->
+                    <div class="bg-light-surface-container-low rounded-md p-gutter-sm flex flex-col gap-gutter-xs">
+                        <div class="flex items-center justify-between">
+                            <span data-design-text-token="label-md"
+                                class="font-label text-label-md text-light-on-surface-variant">Akurasi Pengenalan</span>
+                            <span id="person-confidence" data-design-text-token="mono-md"
+                                class="font-mono text-mono-md text-light-primary tabular-nums">98.4%</span>
+                        </div>
+                        <div class="w-full h-2 rounded-full bg-light-surface-container-highest overflow-hidden">
+                            <div id="person-confidence-bar" class="h-full bg-light-primary rounded-full"
+                                style="width: 98.4%"></div>
+                        </div>
+                    </div>
+
+                    <!-- Atribut Detail Person -->
+                    <dl class="grid grid-cols-2 gap-gutter-md pt-gutter-xs">
+                        <div>
+                            <dt data-design-text-token="body-sm"
+                                class="font-body text-body-sm text-light-on-surface-variant">ID Person</dt>
+                            <dd id="person-id" data-design-text-token="mono-md"
+                                class="font-mono text-mono-md text-light-on-surface tabular-nums">EMP-20418</dd>
+                        </div>
+                        <div>
+                            <dt data-design-text-token="body-sm"
+                                class="font-body text-body-sm text-light-on-surface-variant">Departemen</dt>
+                            <dd id="person-dept" data-design-text-token="label-md"
+                                class="font-label text-label-md text-light-on-surface">Operasional</dd>
+                        </div>
+                        <div>
+                            <dt data-design-text-token="body-sm"
+                                class="font-body text-body-sm text-light-on-surface-variant">Sumber Kamera</dt>
+                            <dd id="person-cam" data-design-text-token="label-md"
+                                class="font-label text-label-md text-light-on-surface">CAM-01 Lobby</dd>
+                        </div>
+                        <div>
+                            <dt data-design-text-token="body-sm"
+                                class="font-body text-body-sm text-light-on-surface-variant">Waktu Deteksi</dt>
+                            <dd id="person-time" data-design-text-token="mono-md"
+                                class="font-mono text-mono-md text-light-on-surface tabular-nums">20:50:13 WIB</dd>
+                        </div>
+                    </dl>
+                </article>
+
+                <!-- Riwayat Deteksi Terbaru -->
+                <section aria-label="Riwayat Deteksi Terbaru" class="flex flex-col gap-gutter-sm">
+                    <h3 data-design-text-token="label-lg"
+                        class="font-label text-label-lg text-light-on-surface-variant">Riwayat Deteksi Terbaru</h3>
+
+                    <div class="flex flex-col gap-gutter-sm">
+                        <!-- COMPONENT: card-interactive-2 -->
+                        <div role="button" tabindex="0" onclick="selectPerson(&#39;siti&#39;)"
+                            data-component-id="card-interactive-2" data-component-type="card"
+                            data-component-variant="interactive"
+                            class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-sm hover:bg-light-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change ease-state-change cursor-pointer flex items-center justify-between gap-gutter-sm">
+                            <div class="flex items-center gap-gutter-sm">
+                                <img src="https://lh3.googleusercontent.com/aida/ALJJyrC-Ax02Uk9cgkx1v-qBI79htemFwfBvIjsEkKEB-XpRnn0ZrWEibyMuNO97kyx85bRe1aX5WGE78wnhR4P8QnOSoo5LZBOe0od2pZdmSc-qK1xbj3rjogLxHq8sfj2oYwGvrmPR_3ObA_Rm-OBoq5Vr2KdXGg0_BQ_lpNUQViBabeYTj_gIo1Lk-nWiAZatSjGw863iwCwBlyEH2jE-vIx6u7VfKqVO5jBkceaLKnxcHleey2J_OMHp2GL6"
+                                    alt="Siti Rahmawati" class="w-10 h-10 rounded-full object-cover">
+                                <div>
+                                    <h4 data-design-text-token="title-md"
+                                        class="font-title text-title-md text-light-on-surface">Siti Rahmawati</h4>
+                                    <p data-design-text-token="mono-sm"
+                                        class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                                        20:47:05 WIB • 96.8%</p>
+                                </div>
+                            </div>
+                            <span class="material-symbols-outlined text-title-md text-light-outline"
+                                aria-hidden="true">chevron_right</span>
+                        </div>
+
+                        <!-- COMPONENT: card-interactive-2 -->
+                        <div role="button" tabindex="0" onclick="selectPerson(&#39;andi&#39;)"
+                            data-component-id="card-interactive-2" data-component-type="card"
+                            data-component-variant="interactive"
+                            class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-sm hover:bg-light-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change ease-state-change cursor-pointer flex items-center justify-between gap-gutter-sm">
+                            <div class="flex items-center gap-gutter-sm">
+                                <img src="https://lh3.googleusercontent.com/aida/ALJJyrCJBFQ7dDd5GHHw1FU6OIaK4KwEiG36WdrR7_z0lUzQfKkjdq56tpsrfVUykzi09qXCfnAcCl4mUaOmjlnLy5hkB5I-cZ9LEVrDjijA4yUaU1Udtr0Za5neiq-Z8Td1KGdUGJd8a6ziyIoZWyUdCW4D_MWzP_mTYaWhMgPSREG1KQwo28bO_ZuSFMae5CiRJAgkLM0d-ul3wPpoe7TNhCzEx65i5f9NGQISxxYBDlS3uZRAdscX0wNMkZdHlg"
+                                    alt="Andi Wijaya" class="w-10 h-10 rounded-full object-cover">
+                                <div>
+                                    <h4 data-design-text-token="title-md"
+                                        class="font-title text-title-md text-light-on-surface">Andi Wijaya</h4>
+                                    <p data-design-text-token="mono-sm"
+                                        class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                                        20:42:19 WIB • 94.2%</p>
+                                </div>
+                            </div>
+                            <span class="material-symbols-outlined text-title-md text-light-outline"
+                                aria-hidden="true">chevron_right</span>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <!-- Pojok Kanan Bawah: Popover Menu & Tombol Tiga Titik (sesuai wireframe) -->
+            <div class="sticky bottom-gutter-lg self-end flex flex-col items-end gap-gutter-sm pt-gutter-md">
+                <!-- COMPONENT: dropdown-menu-with-icon -->
+                <div data-component-id="dropdown-menu-with-icon" data-component-type="dropdown-menu"
+                    data-component-variant="with-icon" class="flex flex-col items-end gap-gutter-sm">
+                    <ul role="menu" id="menu-management"
+                        class="w-64 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg shadow-lg p-gutter-xs flex flex-col gap-gutter-xs">
+                        <li role="menuitem" tabindex="0" onclick="openModal(&#39;user&#39;)"
+                            class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded hover:bg-light-surface-container-low cursor-pointer transition-colors duration-state-change ease-state-change">
+                            <span class="material-symbols-outlined text-title-md text-light-primary"
+                                aria-hidden="true">group_add</span>
+                            <span data-design-text-token="body-md"
+                                class="font-body text-body-md text-light-on-surface">Tambah User &amp; Daftar
+                                User</span>
+                        </li>
+                        <li role="separator" class="h-px bg-light-outline-variant my-gutter-xs"></li>
+                        <li role="menuitem" tabindex="0" onclick="openModal(&#39;device&#39;)"
+                            class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded hover:bg-light-surface-container-low cursor-pointer transition-colors duration-state-change ease-state-change">
+                            <span class="material-symbols-outlined text-title-md text-light-primary"
+                                aria-hidden="true">videocam</span>
+                            <span data-design-text-token="body-md"
+                                class="font-body text-body-md text-light-on-surface">Tambah Device &amp; Daftar
+                                Device</span>
+                        </li>
+                    </ul>
+
+                    <!-- COMPONENT: button-icon -->
+                    <button id="fab-menu-toggle" data-component-id="button-icon" data-component-type="button"
+                        data-component-variant="icon" type="button" onclick="toggleManagementMenu()"
+                        aria-haspopup="true" aria-expanded="true" aria-controls="menu-management"
+                        aria-label="Menu Manajemen User dan Device"
+                        class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-light-primary text-light-on-primary shadow-lg hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 transition-colors duration-state-change ease-state-change cursor-pointer">
+                        <span class="material-symbols-outlined text-title-lg" aria-hidden="true">more_vert</span>
+                    </button>
+                </div>
+            </div>
+        </aside>
+    </div>
+
+    <!-- Modal Manajemen User & Device (tersembunyi secara default) -->
+    <div id="management-modal"
+        class="fixed inset-0 z-50 hidden items-center justify-center bg-light-scrim/40 p-gutter-md" role="dialog"
+        aria-modal="true" aria-labelledby="modal-title">
+        <div
+            class="w-full max-w-lg bg-light-surface-container-lowest border border-light-outline-variant rounded-xl shadow-xl p-gutter-lg flex flex-col gap-gutter-md">
+            <header class="flex items-center justify-between pb-gutter-sm border-b border-light-outline-variant">
+                <h2 id="modal-title" data-design-text-token="headline-md"
+                    class="font-headline text-headline-md text-light-on-surface">Manajemen User</h2>
+                <button type="button" onclick="closeModal()" aria-label="Tutup dialog"
+                    class="p-gutter-xs rounded hover:bg-light-surface-container-low cursor-pointer">
+                    <span class="material-symbols-outlined text-title-md text-light-on-surface-variant"
+                        aria-hidden="true">close</span>
+                </button>
+            </header>
+            <div id="modal-body" class="flex flex-col gap-gutter-md"></div>
+            <footer
+                class="flex items-center justify-end gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant">
+                <button type="button" onclick="closeModal()"
+                    class="px-gutter-md py-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low cursor-pointer">
+                    <span data-design-text-token="label-lg" class="font-label text-label-lg">Tutup</span>
+                </button>
+            </footer>
+        </div>
+    </div>
+
+    <script
+        data-stitch-original-script="1f466939c378e4b8===../../images/person_detected_avatar.jpg|||c1a5e8df8eb08742===../../images/person_secondary_1.jpg|||a9e62e97ba243e09===../../images/person_secondary_2.jpg">
+            const persons = {
+                budi: {
+                    name: 'Budi Santoso',
+                    role: 'Karyawan Terdaftar',
+                    avatar: 'https://lh3.googleusercontent.com/aida/ALJJyrCHef7gIt0NCuSNPu7qr8rmX7FZraE8LKL7TjM8i6jtOpw-jlo-ZunL1DThTBx2F2i9hpK4zciouoaB4j-S7s93vObRwHqX05KOy637LlFI-tErfR3pHT90tyDshbPMGEdvP6Ts9J2skOBipLuAzkqAkzvS2WkXYFjuC6P5hPvIvz2UTAxGFKuYzz2TOHH47VAgtH1uXVNR8YwLhkcRrsYUFD54FgFsxB9T7UXEAx6xQ8T7XsMM97trFryJple1EYQ',
+                    confidence: '98.4%',
+                    width: '98.4%',
+                    id: 'EMP-20418',
+                    dept: 'Operasional',
+                    cam: 'CAM-01 Lobby',
+                    time: '20:50:13 WIB'
+                },
+                siti: {
+                    name: 'Siti Rahmawati',
+                    role: 'Staf Administrasi',
+                    avatar: 'https://lh3.googleusercontent.com/aida/ALJJyrC-Ax02Uk9cgkx1v-qBI79htemFwfBvIjsEkKEB-XpRnn0ZrWEibyMuNO97kyx85bRe1aX5WGE78wnhR4P8QnOSoo5LZBOe0od2pZdmSc-qK1xbj3rjogLxHq8sfj2oYwGvrmPR_3ObA_Rm-OBoq5Vr2KdXGg0_BQ_lpNUQViBabeYTj_gIo1Lk-nWiAZatSjGw863iwCwBlyEH2jE-vIx6u7VfKqVO5jBkceaLKnxcHleey2J_OMHp2GL6',
+                    confidence: '96.8%',
+                    width: '96.8%',
+                    id: 'EMP-19804',
+                    dept: 'Keuangan & SDM',
+                    cam: 'CAM-01 Lobby',
+                    time: '20:47:05 WIB'
+                },
+                andi: {
+                    name: 'Andi Wijaya',
+                    role: 'Teknisi Keamanan',
+                    avatar: 'https://lh3.googleusercontent.com/aida/ALJJyrCJBFQ7dDd5GHHw1FU6OIaK4KwEiG36WdrR7_z0lUzQfKkjdq56tpsrfVUykzi09qXCfnAcCl4mUaOmjlnLy5hkB5I-cZ9LEVrDjijA4yUaU1Udtr0Za5neiq-Z8Td1KGdUGJd8a6ziyIoZWyUdCW4D_MWzP_mTYaWhMgPSREG1KQwo28bO_ZuSFMae5CiRJAgkLM0d-ul3wPpoe7TNhCzEx65i5f9NGQISxxYBDlS3uZRAdscX0wNMkZdHlg',
+                    confidence: '94.2%',
+                    width: '94.2%',
+                    id: 'EMP-21033',
+                    dept: 'IT & Keamanan',
+                    cam: 'CAM-02 Koridor',
+                    time: '20:42:19 WIB'
+                }
+            };
+
+            function selectPerson(key) {
+                const p = persons[key];
+                if (!p) return;
+                document.getElementById('person-avatar').src = p.avatar;
+                document.getElementById('person-avatar').alt = 'Foto ' + p.name;
+                document.getElementById('person-name').textContent = p.name;
+                document.getElementById('person-role').textContent = p.role;
+                document.getElementById('person-confidence').textContent = p.confidence;
+                document.getElementById('person-confidence-bar').style.width = p.width;
+                document.getElementById('person-id').textContent = p.id;
+                document.getElementById('person-dept').textContent = p.dept;
+                document.getElementById('person-cam').textContent = p.cam;
+                document.getElementById('person-time').textContent = p.time;
+            }
+
+            function switchSource(type) {
+                const rtspBtn = document.getElementById('btn-source-rtsp');
+                const webcamBtn = document.getElementById('btn-source-webcam');
+                const urlDisplay = document.getElementById('stream-url-display');
+                const topLabel = document.getElementById('stream-label-top');
+                if (type === 'rtsp') {
+                    rtspBtn.className = 'px-gutter-sm py-gutter-xs rounded-sm bg-light-primary text-light-on-primary transition-colors duration-state-change ease-state-change cursor-pointer';
+                    webcamBtn.className = 'px-gutter-sm py-gutter-xs rounded-sm bg-transparent text-light-on-surface-variant hover:bg-light-surface-container-high transition-colors duration-state-change ease-state-change cursor-pointer';
+                    urlDisplay.textContent = 'VIDEO LIVE • rtsp://192.168.1.40:554/stream1';
+                    topLabel.textContent = 'CAM-01 • LOBBY UTAMA';
+                } else {
+                    webcamBtn.className = 'px-gutter-sm py-gutter-xs rounded-sm bg-light-primary text-light-on-primary transition-colors duration-state-change ease-state-change cursor-pointer';
+                    rtspBtn.className = 'px-gutter-sm py-gutter-xs rounded-sm bg-transparent text-light-on-surface-variant hover:bg-light-surface-container-high transition-colors duration-state-change ease-state-change cursor-pointer';
+                    urlDisplay.textContent = 'VIDEO LIVE • Webcam HD (USB-01)';
+                    topLabel.textContent = 'WEBCAM-01 • MEJA RESEPSIONIS';
+                }
+            }
+
+            function toggleManagementMenu() {
+                const menu = document.getElementById('menu-management');
+                const btn = document.getElementById('fab-menu-toggle');
+                const isHidden = menu.hasAttribute('hidden');
+                if (isHidden) {
+                    menu.removeAttribute('hidden');
+                    btn.setAttribute('aria-expanded', 'true');
+                } else {
+                    menu.setAttribute('hidden', '');
+                    btn.setAttribute('aria-expanded', 'false');
+                }
+            }
+
+            function openModal(mode) {
+                const modal = document.getElementById('management-modal');
+                const title = document.getElementById('modal-title');
+                const body = document.getElementById('modal-body');
+                if (mode === 'user') {
+                    title.textContent = 'Tambah User & Daftar User';
+                    body.innerHTML = `
+          <div class="flex flex-col gap-gutter-sm">
+            <label class="font-label text-label-md text-light-on-surface">Nama Lengkap</label>
+            <input type="text" placeholder="Contoh: Rina Kusuma" class="rounded-md border-light-outline-variant bg-light-surface text-body-md px-gutter-sm py-gutter-xs" />
+            <label class="font-label text-label-md text-light-on-surface">Departemen / Peran</label>
+            <input type="text" placeholder="Contoh: Operasional" class="rounded-md border-light-outline-variant bg-light-surface text-body-md px-gutter-sm py-gutter-xs" />
+            <button type="button" class="mt-gutter-xs self-start px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg cursor-pointer">Simpan User Baru</button>
+          </div>
+          <div class="border-t border-light-outline-variant pt-gutter-sm flex flex-col gap-gutter-xs">
+            <p class="font-label text-label-md text-light-on-surface-variant">Daftar User Terdaftar (3)</p>
+            <p class="font-body text-body-md text-light-on-surface">• Budi Santoso (EMP-20418) — Operasional</p>
+            <p class="font-body text-body-md text-light-on-surface">• Siti Rahmawati (EMP-19804) — Keuangan &amp; SDM</p>
+            <p class="font-body text-body-md text-light-on-surface">• Andi Wijaya (EMP-21033) — IT &amp; Keamanan</p>
+          </div>
+        `;
+                } else {
+                    title.textContent = 'Tambah Device & Daftar Device';
+                    body.innerHTML = `
+          <div class="flex flex-col gap-gutter-sm">
+            <label class="font-label text-label-md text-light-on-surface">Nama Perangkat / Kamera</label>
+            <input type="text" placeholder="Contoh: CAM-03 Gerbang Parkir" class="rounded-md border-light-outline-variant bg-light-surface text-body-md px-gutter-sm py-gutter-xs" />
+            <label class="font-label text-label-md text-light-on-surface">URL RTSP atau ID Webcam</label>
+            <input type="text" placeholder="rtsp://192.168.1.45:554/stream1" class="rounded-md border-light-outline-variant bg-light-surface font-mono text-mono-md px-gutter-sm py-gutter-xs" />
+            <button type="button" class="mt-gutter-xs self-start px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg cursor-pointer">Hubungkan Perangkat</button>
+          </div>
+          <div class="border-t border-light-outline-variant pt-gutter-sm flex flex-col gap-gutter-xs">
+            <p class="font-label text-label-md text-light-on-surface-variant">Daftar Perangkat Aktif (2)</p>
+            <p class="font-mono text-mono-md text-light-on-surface">• CAM-01 Lobby — rtsp://192.168.1.40:554/stream1</p>
+            <p class="font-mono text-mono-md text-light-on-surface">• WEBCAM-01 — USB HD Camera</p>
+          </div>
+        `;
+                }
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+            }
+
+            function closeModal() {
+                const modal = document.getElementById('management-modal');
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
+        </script>
+
+
+</body>
+
+</html>

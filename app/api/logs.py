@@ -44,6 +44,8 @@ def list_logs(
     db: DbSession,
     camera_id: Annotated[int | None, Query(ge=1)] = None,
     user_id: Annotated[int | None, Query(ge=1)] = None,
+    organization_id: Annotated[int | None, Query(ge=1)] = None,
+    event_type: Annotated[str | None, Query(max_length=32)] = None,
     known: Annotated[bool | None, Query(description="true = known, false = unknown")] = None,
     start_time: Annotated[datetime | None, Query()] = None,
     end_time: Annotated[datetime | None, Query()] = None,
@@ -63,6 +65,10 @@ def list_logs(
         filters.append(DetectionLog.camera_id == camera_id)
     if user_id is not None:
         filters.append(DetectionLog.user_id == user_id)
+    if organization_id is not None:
+        filters.append(DetectionLog.organization_id == organization_id)
+    if event_type is not None:
+        filters.append(DetectionLog.event_type == event_type.strip().upper())
     if known is not None:
         filters.append(DetectionLog.is_known.is_(known))
     if start_value is not None:
@@ -84,10 +90,12 @@ def list_logs(
     items = [
         DetectionLogOut(
             id=log.id,
+            organization_id=log.organization_id,
             user_id=log.user_id,
             user_name=user_name,
             camera_id=log.camera_id,
             camera_location=camera_location,
+            event_type=log.event_type,
             confidence_score=log.confidence_score,
             is_known=log.is_known,
             snapshot_url=(
@@ -117,19 +125,22 @@ def list_logs(
 def detection_stats(
     db: DbSession,
     period_hours: Annotated[int, Query(ge=1, le=720)] = 24,
+    organization_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> DetectionStatsResponse:
     since = utcnow() - timedelta(hours=period_hours)
-    base_filter = DetectionLog.detected_at >= since
+    base_filters = [DetectionLog.detected_at >= since]
+    if organization_id is not None:
+        base_filters.append(DetectionLog.organization_id == organization_id)
 
     total = db.scalar(
-        select(func.count(DetectionLog.id)).where(base_filter)
+        select(func.count(DetectionLog.id)).where(*base_filters)
     ) or 0
     known = db.scalar(
-        select(func.count(DetectionLog.id)).where(base_filter, DetectionLog.is_known.is_(True))
+        select(func.count(DetectionLog.id)).where(*base_filters, DetectionLog.is_known.is_(True))
     ) or 0
     unique_users = db.scalar(
         select(func.count(distinct(DetectionLog.user_id))).where(
-            base_filter, DetectionLog.user_id.is_not(None)
+            *base_filters, DetectionLog.user_id.is_not(None)
         )
     ) or 0
 
@@ -141,7 +152,7 @@ def detection_stats(
             func.count(distinct(DetectionLog.user_id)),
         )
         .join(Camera, Camera.id == DetectionLog.camera_id)
-        .where(base_filter)
+        .where(*base_filters)
         .group_by(DetectionLog.camera_id, Camera.location_name)
         .order_by(func.count(DetectionLog.id).desc())
     ).all()
@@ -149,7 +160,7 @@ def detection_stats(
     user_rows = db.execute(
         select(User.id, User.name, func.count(DetectionLog.id))
         .join(DetectionLog, DetectionLog.user_id == User.id)
-        .where(base_filter)
+        .where(*base_filters)
         .group_by(User.id, User.name)
         .order_by(func.count(DetectionLog.id).desc())
         .limit(10)

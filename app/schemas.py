@@ -1,9 +1,21 @@
-"""Pydantic request/response models (OpenAPI-friendly and integration friendly)."""
+"""Pydantic request/response models (OpenAPI-friendly and integration friendly).
+
+Multi-tenant additions
+----------------------
+* ``Organization*`` schemas for the new ``organizations`` endpoint.
+* ``organization_id``, ``status_tag``, ``metadata_json`` added to user schemas.
+* ``organization_id``, ``alert_on_unknown`` added to camera schemas.
+* ``organization_id``, ``event_type`` added to detection log schemas.
+
+All new fields are **optional** so that clients that have not yet upgraded
+continue to work without changes.
+"""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -31,10 +43,80 @@ UtcDateTime = Annotated[
 
 SourceType = Literal["rtsp", "http", "webcam"]
 CameraStatus = Literal["starting", "online", "reconnecting", "stopped", "error"]
+OrgCategory = Literal["EDUCATION", "BUSINESS", "SECURITY", "GENERAL"]
+EventType = Literal["VERIFIED", "UNKNOWN_ALERT", "BLACKLIST_ALERT"]
 
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+def _validate_webhook_url(value: str | None) -> str | None:
+    """Reject non-HTTP(S) webhook targets and embedded credentials."""
+    if value is None:
+        return None
+    candidate = value.strip()
+    if not candidate:
+        return None
+
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError as exc:
+        raise ValueError("webhook_url is not a valid URL") from exc
+
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("webhook_url must be a valid http:// or https:// URL")
+    if parsed.username or parsed.password:
+        raise ValueError("webhook_url must not contain embedded credentials")
+    return candidate
+
+
+# ---------------------------------------------------------------------------
+# Organizations
+# ---------------------------------------------------------------------------
+class OrganizationCreate(ApiModel):
+    name: str = Field(min_length=1, max_length=120)
+    category: OrgCategory = "GENERAL"
+    webhook_url: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _check_webhook_url(cls, value: str | None) -> str | None:
+        return _validate_webhook_url(value)
+
+
+class OrganizationUpdate(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    category: OrgCategory | None = None
+    webhook_url: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _check_webhook_url(cls, value: str | None) -> str | None:
+        return _validate_webhook_url(value)
+
+
+class OrganizationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    category: str
+    webhook_url: str | None = None
+    user_count: int = 0
+    camera_count: int = 0
+    created_at: UtcDateTime
+
+
+class OrganizationDetailOut(OrganizationOut):
+    pass
+
+
+class OrganizationListResponse(BaseModel):
+    items: list[OrganizationOut]
+    total: int
+    skip: int
+    limit: int
 
 
 # ---------------------------------------------------------------------------
@@ -53,9 +135,12 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    organization_id: int | None = None
     name: str
     role_or_status: str
+    status_tag: str = "REGISTERED"
     additional_info: str | None = None
+    metadata_json: str | None = None
     embedding_count: int = 0
     created_at: UtcDateTime
 
@@ -119,6 +204,8 @@ class CameraConnectionInput(ApiModel):
 
 class CameraCreate(CameraConnectionInput):
     location_name: str = Field(min_length=1, max_length=120)
+    organization_id: int | None = Field(default=None, ge=1)
+    alert_on_unknown: bool = False
     is_active: bool = True
     verify_connection: bool = False
 
@@ -144,6 +231,7 @@ class CameraToggleRequest(ApiModel):
 
 class CameraOut(BaseModel):
     id: int
+    organization_id: int | None = None
     location_name: str
     brand: str
     source_type: SourceType
@@ -151,6 +239,7 @@ class CameraOut(BaseModel):
     port: int | None = None
     username: str | None = None
     device_index: int | None = None
+    alert_on_unknown: bool = False
     is_active: bool
     is_webcam: bool = False
     display_url: str
@@ -189,10 +278,12 @@ class BrandListResponse(BaseModel):
 # ---------------------------------------------------------------------------
 class DetectionLogOut(BaseModel):
     id: int
+    organization_id: int | None = None
     user_id: int | None = None
     user_name: str | None = None
     camera_id: int
     camera_location: str | None = None
+    event_type: str = "VERIFIED"
     confidence_score: float
     is_known: bool
     snapshot_url: str | None = None
@@ -248,6 +339,7 @@ class HealthResponse(BaseModel):
     cameras_total: int
     cameras_online: int
     cameras_reconnecting: int
+    organizations_total: int = 0
     time: UtcDateTime
 
 

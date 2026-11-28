@@ -7,6 +7,13 @@ Architecture per camera:
 Inference runs in a shared executor rather than the reader thread so a slow
 model never blocks frame reading (which would create RTSP latency). Only one
 inference job per camera is in flight at a time; intermediate frames are dropped.
+
+Multi-tenant additions
+----------------------
+* ``record_detection`` now resolves the ``event_type`` based on
+  ``User.status_tag`` and ``Camera.alert_on_unknown``.
+* When the camera's organization has a ``webhook_url``, events are dispatched
+  asynchronously via ``EventDispatcher``.
 """
 
 from __future__ import annotations
@@ -19,18 +26,43 @@ from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import Camera, DetectionLog
+from app.models import Camera, DetectionLog, User
 from app.services import storage
 from app.services.camera_source import display_camera_url, resolve_camera_url
+from app.services.event_dispatcher import EventDispatcher, build_event, get_event_dispatcher
 from app.services.face_engine import FaceEngine, FaceDetection, MatchResult
 from app.services.video_source import open_capture
 from app.utils import ascii_safe, utcnow
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Event-type resolution
+# ---------------------------------------------------------------------------
+def resolve_event_type(
+    *,
+    is_known: bool,
+    status_tag: str | None,
+    alert_on_unknown: bool,
+) -> str:
+    """Determine the event_type for a detection based on the multi-tenant spec.
+
+    * ``BLACKLIST_ALERT`` — the subject's ``status_tag`` is ``BLACKLIST``.
+    * ``UNKNOWN_ALERT``  — the face is unknown **and** the camera has
+      ``alert_on_unknown=True``.
+    * ``VERIFIED``       — normal recognised detection (default).
+    """
+    if is_known and status_tag and status_tag.upper() == "BLACKLIST":
+        return "BLACKLIST_ALERT"
+    if not is_known and alert_on_unknown:
+        return "UNKNOWN_ALERT"
+    return "VERIFIED"
 
 
 class CooldownTracker:
@@ -165,6 +197,9 @@ class CameraWorker(threading.Thread):
         source_url: str,
         location_name: str,
         display_url: str,
+        *,
+        organization_id: int | None = None,
+        alert_on_unknown: bool = False,
     ) -> None:
         super().__init__(name=f"camera-{runtime.camera_id}", daemon=True)
         self.manager = manager
@@ -173,6 +208,8 @@ class CameraWorker(threading.Thread):
         self._source_url = source_url
         self._location_name = location_name
         self._display_url = display_url
+        self._organization_id = organization_id
+        self._alert_on_unknown = alert_on_unknown
 
         self._stop_event = threading.Event()
         self._infer_inflight = threading.Event()
@@ -361,7 +398,12 @@ class CameraWorker(threading.Thread):
                 logger.warning("Camera %s embedding failed: %s", self.camera_id, exc)
                 continue
 
-            match = self.manager.engine.store.match(embedding)
+            # Matching is scoped to the camera's organization so one tenant can
+            # never identify another tenant's enrolled subjects.
+            match = self.manager.engine.store.match(
+                embedding,
+                organization_id=self._organization_id,
+            )
             result = self._handle_match(crop, detection, match)
             results.append(result)
 
@@ -380,7 +422,9 @@ class CameraWorker(threading.Thread):
         else:
             label = f"Unknown {match.score:.2f}"
 
-        should_log = is_known or settings.log_unknown_faces
+        # A security camera that alerts on unknown faces must still persist and
+        # dispatch those events even when the global "log unknown" flag is off.
+        should_log = is_known or settings.log_unknown_faces or self._alert_on_unknown
         if should_log:
             subject_id = match.user_id if is_known else None
             if self.manager.cooldown.try_acquire(
@@ -388,14 +432,30 @@ class CameraWorker(threading.Thread):
                 subject_id,
                 settings.detection_cooldown_seconds,
             ):
+                # One short-lived query returns both fields used below.
+                status_tag, metadata_json = (
+                    self._lookup_subject(subject_id) if subject_id else (None, None)
+                )
+
+                event_type = resolve_event_type(
+                    is_known=is_known,
+                    status_tag=status_tag,
+                    alert_on_unknown=self._alert_on_unknown,
+                )
+
                 snapshot_path = self._save_snapshot(crop, is_known, subject_id)
                 self.manager.record_detection(
                     camera_id=self.camera_id,
                     user_id=subject_id,
+                    organization_id=self._organization_id,
                     camera_location=self._location_name,
                     score=match.score,
                     snapshot_path=snapshot_path,
                     is_known=is_known,
+                    event_type=event_type,
+                    status_tag=status_tag,
+                    metadata_json=metadata_json,
+                    subject_name=match.name,
                 )
                 self.runtime.mark_logged()
 
@@ -409,6 +469,17 @@ class CameraWorker(threading.Thread):
             score=match.score,
             user_id=match.user_id,
         )
+
+    def _lookup_subject(self, user_id: int) -> tuple[str | None, str | None]:
+        """Read ``status_tag`` and ``metadata_json`` in one short-lived query."""
+        try:
+            with SessionLocal() as session:
+                row = session.execute(
+                    select(User.status_tag, User.metadata_json).where(User.id == user_id)
+                ).one_or_none()
+                return (row.status_tag, row.metadata_json) if row else (None, None)
+        except Exception:  # noqa: BLE001
+            return None, None
 
     def _save_snapshot(
         self,
@@ -526,10 +597,36 @@ class StreamManager:
             thread_name_prefix="face-inference",
         )
         self.cooldown = CooldownTracker()
+        self._event_dispatcher: EventDispatcher = get_event_dispatcher()
         self._workers: dict[int, CameraWorker] = {}
         self._runtimes: dict[int, CameraRuntime] = {}
+        # Cache organization webhook URLs to avoid a DB query on every detection.
+        self._org_webhooks: dict[int, str | None] = {}
         self._lock = threading.RLock()
         self._shutting_down = False
+
+    # ------------------------------------------------------------------
+    # Organization webhook cache
+    # ------------------------------------------------------------------
+    def refresh_org_webhooks(self) -> None:
+        """Reload all organization webhook URLs from the database."""
+        try:
+            from app.models import Organization  # noqa: PLC0415
+
+            with SessionLocal() as session:
+                orgs = session.execute(
+                    select(Organization.id, Organization.webhook_url)
+                ).all()
+            with self._lock:
+                self._org_webhooks = {org_id: url for org_id, url in orgs}
+        except Exception:  # noqa: BLE001
+            logger.debug("Could not refresh organization webhook cache")
+
+    def _get_webhook_url(self, organization_id: int | None) -> str | None:
+        if organization_id is None:
+            return None
+        with self._lock:
+            return self._org_webhooks.get(organization_id)
 
     # ------------------------------------------------------------------
     # Camera lifecycle
@@ -560,6 +657,8 @@ class StreamManager:
             source_url=source_url,
             location_name=camera.location_name,
             display_url=display_url,
+            organization_id=camera.organization_id,
+            alert_on_unknown=camera.alert_on_unknown,
         )
 
         with self._lock:
@@ -626,6 +725,7 @@ class StreamManager:
             worker.join(timeout=5.0)
 
         self.executor.shutdown(wait=False, cancel_futures=True)
+        self._event_dispatcher.shutdown()
         logger.info("Stream manager shut down")
 
     # ------------------------------------------------------------------
@@ -642,10 +742,15 @@ class StreamManager:
         *,
         camera_id: int,
         user_id: int | None,
+        organization_id: int | None,
         camera_location: str,
         score: float,
         snapshot_path: str | None,
         is_known: bool,
+        event_type: str = "VERIFIED",
+        status_tag: str | None = None,
+        metadata_json: str | None = None,
+        subject_name: str | None = None,
     ) -> None:
         if self._shutting_down:
             return
@@ -653,8 +758,10 @@ class StreamManager:
         payload = {
             "camera_id": camera_id,
             "user_id": user_id,
+            "organization_id": organization_id,
             "confidence_score": max(0.0, min(1.0, float(score))),
             "is_known": is_known,
+            "event_type": event_type,
             "snapshot_path": snapshot_path,
         }
 
@@ -666,7 +773,12 @@ class StreamManager:
             # The user may have been deleted between matching and logging.
             session.rollback()
             try:
-                session.add(DetectionLog(**{**payload, "user_id": None, "is_known": False}))
+                session.add(DetectionLog(**{
+                    **payload,
+                    "user_id": None,
+                    "is_known": False,
+                    "event_type": "VERIFIED",
+                }))
                 session.commit()
             except Exception as exc:  # noqa: BLE001
                 session.rollback()
@@ -690,12 +802,30 @@ class StreamManager:
             session.close()
 
         logger.info(
-            "Detection camera=%s user=%s score=%.3f known=%s",
+            "Detection camera=%s user=%s score=%.3f known=%s event=%s",
             camera_id,
             user_id,
             score,
             is_known,
+            event_type,
         )
+
+        # Dispatch webhook if the organization has one configured.
+        if organization_id is not None:
+            webhook_url = self._get_webhook_url(organization_id)
+            if webhook_url:
+                event = build_event(
+                    event_type=event_type,
+                    organization_id=organization_id,
+                    camera_id=camera_id,
+                    location_name=camera_location,
+                    subject_name=subject_name,
+                    subject_id=user_id,
+                    status_tag=status_tag,
+                    metadata_json=metadata_json,
+                    confidence_score=score,
+                )
+                self._event_dispatcher.dispatch(webhook_url, event)
 
     # ------------------------------------------------------------------
     # Runtime / MJPEG helpers

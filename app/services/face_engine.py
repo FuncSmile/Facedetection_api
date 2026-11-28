@@ -123,6 +123,12 @@ class EmbeddingStore:
         self._lock = threading.RLock()
         self._matrix = np.empty((0, 0), dtype=np.float32)
         self._user_ids = np.empty((0,), dtype=np.int64)
+        # Organization id per embedding row. ``-1`` represents a legacy
+        # subject that has not been assigned to an organization yet.
+        self._org_ids = np.empty((0,), dtype=np.int64)
+        # Precomputed row indices per organization: avoids an O(n) mask on
+        # every single inference call.
+        self._org_index: dict[int, np.ndarray] = {}
         self._inverse = np.empty((0,), dtype=np.int64)
         self._unique_user_ids = np.empty((0,), dtype=np.int64)
         self._names: dict[int, str] = {}
@@ -138,6 +144,7 @@ class EmbeddingStore:
                 FaceEmbedding.pose_label,
                 FaceEmbedding.embedding_json,
                 User.name,
+                User.organization_id,
             )
             .join(User, User.id == FaceEmbedding.user_id)
             .order_by(FaceEmbedding.id)
@@ -145,12 +152,20 @@ class EmbeddingStore:
 
         vectors: list[np.ndarray] = []
         user_ids: list[int] = []
+        org_ids: list[int] = []
         poses: list[str] = []
         embedding_ids: list[int] = []
         names: dict[int, str] = {}
         dimension: int | None = None
 
-        for embedding_id, user_id, pose_label, embedding_json, user_name in rows:
+        for (
+            embedding_id,
+            user_id,
+            pose_label,
+            embedding_json,
+            user_name,
+            organization_id,
+        ) in rows:
             try:
                 raw = json.loads(embedding_json)
                 vector = np.asarray(raw, dtype=np.float32).reshape(-1)
@@ -179,6 +194,7 @@ class EmbeddingStore:
                 continue
 
             user_ids.append(int(user_id))
+            org_ids.append(int(organization_id) if organization_id is not None else -1)
             poses.append(pose_label or "front")
             embedding_ids.append(int(embedding_id))
             names[int(user_id)] = user_name
@@ -186,16 +202,29 @@ class EmbeddingStore:
         if vectors:
             matrix = np.vstack(vectors).astype(np.float32, copy=False)
             user_array = np.asarray(user_ids, dtype=np.int64)
+            org_array = np.asarray(org_ids, dtype=np.int64)
             unique_ids, inverse = np.unique(user_array, return_inverse=True)
         else:
             matrix = np.empty((0, dimension or 0), dtype=np.float32)
             user_array = np.empty((0,), dtype=np.int64)
+            org_array = np.empty((0,), dtype=np.int64)
             unique_ids = np.empty((0,), dtype=np.int64)
             inverse = np.empty((0,), dtype=np.int64)
+
+        org_index = (
+            {
+                int(key): np.flatnonzero(org_array == key)
+                for key in np.unique(org_array)
+            }
+            if org_array.size
+            else {}
+        )
 
         with self._lock:
             self._matrix = matrix
             self._user_ids = user_array
+            self._org_ids = org_array
+            self._org_index = org_index
             self._inverse = inverse
             self._unique_user_ids = unique_ids
             self._names = names
@@ -211,7 +240,20 @@ class EmbeddingStore:
         logger.info("Face cache reloaded: %s", stats)
         return stats
 
-    def match(self, embedding: np.ndarray) -> MatchResult:
+    def match(
+        self,
+        embedding: np.ndarray,
+        *,
+        organization_id: int | None = None,
+    ) -> MatchResult:
+        """Find the closest subject, scoped to one organization.
+
+        Tenant isolation is enforced here: a camera belonging to organization A
+        can never match a subject enrolled under organization B.  Cameras and
+        subjects without an organization (legacy single-tenant data) are kept in
+        their own ``-1`` bucket, so upgrading the database does not silently make
+        every legacy subject visible to every tenant.
+        """
         try:
             query = _normalize(embedding)
         except ValueError:
@@ -220,6 +262,7 @@ class EmbeddingStore:
         with self._lock:
             matrix = self._matrix
             user_ids = self._user_ids
+            org_index = self._org_index
             inverse = self._inverse
             unique_ids = self._unique_user_ids
             names = self._names
@@ -235,9 +278,15 @@ class EmbeddingStore:
             )
             return MatchResult(None, None, 0.0)
 
-        scores = matrix @ query
+        org_key = int(organization_id) if organization_id is not None else -1
+        candidates = org_index.get(org_key)
+        if candidates is None or candidates.size == 0:
+            return MatchResult(None, None, 0.0)
+
+        scores = matrix[candidates] @ query
+        candidate_user_ids = user_ids[candidates]
         best_per_user = np.full(unique_ids.size, -np.inf, dtype=np.float32)
-        np.maximum.at(best_per_user, inverse, scores)
+        np.maximum.at(best_per_user, inverse[candidates], scores)
 
         best_user_index = int(np.argmax(best_per_user))
         raw_score = float(best_per_user[best_user_index])
@@ -247,8 +296,8 @@ class EmbeddingStore:
             return MatchResult(None, None, display_score)
 
         user_id = int(unique_ids[best_user_index])
-        masked_scores = np.where(user_ids == user_id, scores, -np.inf)
-        best_row = int(np.argmax(masked_scores))
+        masked_scores = np.where(candidate_user_ids == user_id, scores, -np.inf)
+        best_row = int(candidates[int(np.argmax(masked_scores))])
 
         return MatchResult(
             user_id=user_id,
@@ -491,7 +540,12 @@ class FaceEngine:
             raise RuntimeError("Face embedding is invalid")
         return _normalize(embedding)
 
-    def identify(self, frame: np.ndarray) -> list[tuple[FaceDetection, MatchResult, np.ndarray]]:
+    def identify(
+        self,
+        frame: np.ndarray,
+        *,
+        organization_id: int | None = None,
+    ) -> list[tuple[FaceDetection, MatchResult, np.ndarray]]:
         """Convenience helper for tests/scripts: detect + match every face."""
         results: list[tuple[FaceDetection, MatchResult, np.ndarray]] = []
         for detection in self.detect(frame):
@@ -499,7 +553,13 @@ class FaceEngine:
             if crop is None:
                 continue
             embedding = self.extract_embedding(crop)
-            results.append((detection, self.store.match(embedding), crop))
+            results.append(
+                (
+                    detection,
+                    self.store.match(embedding, organization_id=organization_id),
+                    crop,
+                )
+            )
         return results
 
 

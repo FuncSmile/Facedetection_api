@@ -12,12 +12,13 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
-from app.api import cameras, health, logs, users
+from app.api import cameras, health, logs, organizations, users
 from app.config import settings
 from app.database import SessionLocal, init_db
 from app.middleware import RequestSizeLimitMiddleware, SecurityHeadersMiddleware
 from app.models import Camera
 from app.schemas import ApiInfoResponse, HealthResponse
+from app.services.event_dispatcher import get_event_dispatcher
 from app.services.face_engine import get_face_engine
 from app.workers.stream_manager import StreamManager
 
@@ -68,9 +69,12 @@ async def lifespan(app: FastAPI):
     init_db()
     engine = get_face_engine()
     manager = StreamManager(engine)
+    dispatcher = get_event_dispatcher()
+    dispatcher.start()
 
     app.state.face_engine = engine
     app.state.stream_manager = manager
+    app.state.event_dispatcher = dispatcher
     app.state.settings = settings
 
     with SessionLocal() as db:
@@ -89,6 +93,7 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Startup warmup disabled; models load on the first frame.")
 
+    manager.refresh_org_webhooks()
     manager.sync(list(cameras_list))
     logger.info(
         "%s v%s started in %s mode. Docs: %s",
@@ -121,6 +126,7 @@ app = FastAPI(
     debug=False,
     swagger_ui_parameters={"persistAuthorization": True},
     openapi_tags=[
+        {"name": "Organizations", "description": "Multi-tenant organization (institution) management."},
         {"name": "Users", "description": "Profiles and multi-pose face enrollment."},
         {"name": "Cameras", "description": "Camera CRUD, connection probes, live MJPEG."},
         {"name": "Detection Logs", "description": "History, statistics, snapshots."},
@@ -146,6 +152,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 if settings.trusted_host_list != ["*"]:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_host_list)
 
+app.include_router(organizations.router, prefix=settings.api_prefix)
 app.include_router(users.router, prefix=settings.api_prefix)
 app.include_router(cameras.router, prefix=settings.api_prefix)
 app.include_router(logs.router, prefix=settings.api_prefix)
@@ -180,6 +187,7 @@ def root() -> ApiInfoResponse:
         endpoints={
             "docs": settings.docs_url or "",
             "health": f"{prefix}/health",
+            "organizations": f"{prefix}/organizations",
             "register_user": f"{prefix}/users/register",
             "list_users": f"{prefix}/users",
             "list_cameras": f"{prefix}/cameras",

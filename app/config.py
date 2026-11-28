@@ -101,6 +101,25 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Validators
     # ------------------------------------------------------------------
+    @field_validator("api_prefix")
+    @classmethod
+    def _normalize_api_prefix(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            return "/api"
+        # Guard against Git Bash / MSYS2 converting "/api" to "C:/Program Files/Git/api".
+        if len(cleaned) >= 3 and cleaned[0].isalpha() and cleaned[1] == ":" and cleaned[2] in ("/", "\\"):
+            marker = "/Git/"
+            idx = cleaned.replace("\\", "/").find(marker)
+            if idx != -1:
+                cleaned = "/" + cleaned.replace("\\", "/")[idx + len(marker) :].lstrip("/")
+            else:
+                return "/api"
+        if not cleaned.startswith("/"):
+            cleaned = f"/{cleaned}"
+        cleaned = cleaned.rstrip("/")
+        return cleaned
+
     @field_validator("similarity_threshold", "yunet_score_threshold")
     @classmethod
     def _unit_interval(cls, value: float) -> float:
