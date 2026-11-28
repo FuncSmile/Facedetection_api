@@ -14,6 +14,7 @@ venv/
 face/
 env/
 
+
 # Local environment / secrets
 .env
 .env.*
@@ -33,3 +34,4 @@ models_weights/*.part
 Thumbs.db
 .idea/
 .vscode/
+frontend
