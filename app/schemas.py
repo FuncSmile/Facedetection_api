@@ -45,6 +45,7 @@ SourceType = Literal["rtsp", "http", "webcam"]
 CameraStatus = Literal["starting", "online", "reconnecting", "stopped", "error"]
 OrgCategory = Literal["EDUCATION", "BUSINESS", "SECURITY", "GENERAL"]
 EventType = Literal["VERIFIED", "UNKNOWN_ALERT", "BLACKLIST_ALERT"]
+UserStatusTag = Literal["REGISTERED", "ACTIVE", "VIP", "BLACKLIST", "VISITOR"]
 
 
 class ApiModel(BaseModel):
@@ -105,11 +106,24 @@ class OrganizationOut(BaseModel):
     webhook_url: str | None = None
     user_count: int = 0
     camera_count: int = 0
+    api_key_set: bool = False
+    api_key_hint: str | None = None
     created_at: UtcDateTime
 
 
 class OrganizationDetailOut(OrganizationOut):
     pass
+
+
+class OrganizationApiKeyOut(BaseModel):
+    """Returned once when a tenant key is generated or rotated."""
+
+    organization_id: int
+    api_key: str
+    api_key_hint: str
+    message: str = (
+        "Store this key now. It will not be shown again; only its hash is saved."
+    )
 
 
 class OrganizationListResponse(BaseModel):
@@ -147,6 +161,19 @@ class UserOut(BaseModel):
 
 class UserDetailOut(UserOut):
     embeddings: list[EmbeddingOut] = Field(default_factory=list)
+
+
+class UserUpdate(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    role_or_status: str | None = Field(default=None, min_length=1, max_length=80)
+    status_tag: UserStatusTag | None = None
+    additional_info: str | None = Field(default=None, max_length=2000)
+    metadata_json: str | None = Field(default=None, max_length=5000)
+
+    @field_validator("status_tag", mode="before")
+    @classmethod
+    def _canonical_status_tag(cls, value: str | None) -> str | None:
+        return value.strip().upper() if isinstance(value, str) else value
 
 
 class UserListResponse(BaseModel):
@@ -210,6 +237,29 @@ class CameraCreate(CameraConnectionInput):
     verify_connection: bool = False
 
 
+class CameraUpdate(ApiModel):
+    location_name: str | None = Field(default=None, min_length=1, max_length=120)
+    brand: str | None = Field(default=None, max_length=32)
+    source_type: SourceType | None = None
+    ip_address: str | None = Field(default=None, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    username: str | None = Field(default=None, max_length=128)
+    password: (
+        Annotated[str, StringConstraints(strip_whitespace=False, max_length=256)] | None
+    ) = Field(default=None, repr=False)
+    custom_rtsp_url: str | None = Field(default=None, max_length=2000)
+    device_index: int | None = Field(default=None, ge=0, le=32)
+    rtsp_subtype: int | None = Field(default=None, ge=0, le=1)
+    alert_on_unknown: bool | None = None
+    is_active: bool | None = None
+    verify_connection: bool = False
+
+    @field_validator("brand")
+    @classmethod
+    def _canonical_brand(cls, value: str | None) -> str | None:
+        return normalize_brand(value) if value is not None else None
+
+
 class CameraTestRequest(CameraConnectionInput):
     timeout_seconds: float = Field(default=5.0, ge=1.0, le=30.0)
 
@@ -239,6 +289,8 @@ class CameraOut(BaseModel):
     port: int | None = None
     username: str | None = None
     device_index: int | None = None
+    custom_rtsp_url: str | None = None
+    rtsp_subtype: int = 1
     alert_on_unknown: bool = False
     is_active: bool
     is_webcam: bool = False

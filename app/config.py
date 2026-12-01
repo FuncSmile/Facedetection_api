@@ -1,8 +1,10 @@
 """Application configuration.
 
 All runtime knobs are environment driven so the same code can run in
-development (SQLite, laptop webcam, phone IP camera) and production
-(PostgreSQL, managed RTSP cameras) without modifications.
+development (laptop webcam, phone IP camera) and production (managed RTSP
+cameras) without modifications.  The database is PostgreSQL; the connection
+string is assembled from ``DATABASE_URL`` or the individual ``POSTGRES_*``
+settings below.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -51,10 +54,18 @@ class Settings(BaseSettings):
     )
 
     # ------------------------------------------------------------------
-    # Database
+    # Database (PostgreSQL)
     # ------------------------------------------------------------------
-    database_url: str = ""  # empty -> sqlite:///<data_dir>/face_recognition.db
+    # Full SQLAlchemy URL.  When empty it is assembled from the POSTGRES_*
+    # settings below, e.g.
+    # postgresql+psycopg://face_app:secret@localhost:5432/face_recognition
+    database_url: str = ""
     database_echo: bool = False
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_user: str = "face_app"
+    postgres_password: str = ""
+    postgres_db: str = "face_recognition"
 
     # ------------------------------------------------------------------
     # Security
@@ -190,7 +201,13 @@ class Settings(BaseSettings):
     def resolved_database_url(self) -> str:
         if self.database_url.strip():
             return self.database_url.strip()
-        return f"sqlite:///{(self.data_path / 'face_recognition.db').as_posix()}"
+        user = quote(self.postgres_user, safe="")
+        password = quote(self.postgres_password, safe="")
+        credentials = f"{user}:{password}" if password else user
+        return (
+            f"postgresql+psycopg://{credentials}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
 
     @property
     def max_upload_bytes(self) -> int:

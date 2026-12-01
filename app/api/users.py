@@ -14,7 +14,14 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, func, or_, select, update
 
-from app.api.deps import DbSession, EngineDep, ManagerDep
+from app.api.deps import (
+    AuthDep,
+    AuthFlexibleDep,
+    DbSession,
+    EngineDep,
+    ManagerDep,
+    resolve_org_scope,
+)
 from app.config import settings
 from app.models import (
     USER_STATUS_TAGS,
@@ -23,8 +30,14 @@ from app.models import (
     Organization,
     User,
 )
-from app.schemas import EmbeddingOut, UserDetailOut, UserListResponse, UserOut
-from app.security import rate_limit, require_api_key, require_api_key_flexible
+from app.schemas import (
+    EmbeddingOut,
+    UserDetailOut,
+    UserListResponse,
+    UserOut,
+    UserUpdate,
+)
+from app.security import AuthContext, rate_limit, require_api_key, require_api_key_flexible
 from app.services import storage
 from app.services.face_engine import FaceEngine
 from app.utils import utcnow
@@ -202,6 +215,14 @@ def _user_detail(db, user: User) -> UserDetailOut:  # type: ignore[no-untyped-de
     )
 
 
+def _get_user_or_404(db, user_id: int, auth: AuthContext) -> User:  # type: ignore[no-untyped-def]
+    user = db.get(User, user_id)
+    # Cross-tenant reads return 404 so a tenant cannot probe other tenants' ids.
+    if user is None or (not auth.is_admin and user.organization_id != auth.organization_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return user
+
+
 @router.post(
     "/register",
     response_model=UserDetailOut,
@@ -221,6 +242,7 @@ async def register_user(
     db: DbSession,
     manager: ManagerDep,
     engine: EngineDep,
+    auth: AuthDep,
     role_or_status: Annotated[str, Form(max_length=80)] = "Umum",
     additional_info: Annotated[str | None, Form(max_length=2000)] = None,
     pose_labels: Annotated[
@@ -243,6 +265,9 @@ async def register_user(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Upload between 1 and {MAX_ENROLLMENT_FILES} face photos.",
         )
+
+    # Tenant keys cannot enroll a subject into a different organization.
+    organization_id = resolve_org_scope(auth, organization_id)
 
     # Validate organization_id if provided.
     if organization_id is not None:
@@ -367,6 +392,7 @@ async def register_user(
 )
 def list_users(
     db: DbSession,
+    auth: AuthDep,
     search: Annotated[str | None, Query(max_length=120)] = None,
     organization_id: Annotated[int | None, Query(ge=1)] = None,
     status_tag: Annotated[str | None, Query(max_length=32)] = None,
@@ -374,6 +400,7 @@ def list_users(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> UserListResponse:
     filters = []
+    organization_id = resolve_org_scope(auth, organization_id)
     if search:
         pattern = f"%{search.strip()}%"
         filters.append(
@@ -409,10 +436,74 @@ def list_users(
     summary="Get a user and all enrolled poses",
     dependencies=[Depends(require_api_key)],
 )
-def get_user(user_id: int, db: DbSession) -> UserDetailOut:
-    user = db.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+def get_user(user_id: int, db: DbSession, auth: AuthDep) -> UserDetailOut:
+    user = _get_user_or_404(db, user_id, auth)
+    return _user_detail(db, user)
+
+
+@router.patch(
+    "/{user_id}",
+    response_model=UserDetailOut,
+    summary="Update a user's profile",
+    dependencies=[Depends(require_api_key)],
+)
+def update_user(
+    user_id: int,
+    payload: UserUpdate,
+    db: DbSession,
+    manager: ManagerDep,
+    auth: AuthDep,
+) -> UserDetailOut:
+    user = _get_user_or_404(db, user_id, auth)
+    fields = payload.model_fields_set
+    if not fields:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide at least one field to update.",
+        )
+    if "name" in fields:
+        if payload.name is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="name cannot be null.",
+            )
+        user.name = payload.name.strip()
+    if "role_or_status" in fields:
+        if payload.role_or_status is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="role_or_status cannot be null.",
+            )
+        user.role_or_status = payload.role_or_status.strip()
+    if "status_tag" in fields:
+        if payload.status_tag is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="status_tag cannot be null.",
+            )
+        user.status_tag = payload.status_tag
+    if "additional_info" in fields:
+        user.additional_info = (payload.additional_info or "").strip() or None
+    if "metadata_json" in fields:
+        user.metadata_json = _normalize_metadata_json(payload.metadata_json)
+
+    try:
+        db.commit()
+        db.refresh(user)
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to update user %s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not update the user.",
+        ) from None
+
+    try:
+        manager.reload_embeddings(db)
+    except Exception:  # noqa: BLE001
+        logger.exception("User %s updated but the face cache could not be reloaded", user_id)
+
+    logger.info("User %s updated", user.id)
     return _user_detail(db, user)
 
 
@@ -422,9 +513,16 @@ def get_user(user_id: int, db: DbSession) -> UserDetailOut:
     dependencies=[Depends(require_api_key_flexible)],
     response_class=FileResponse,
 )
-def get_enrollment_image(user_id: int, embedding_id: int, db: DbSession) -> FileResponse:
+def get_enrollment_image(
+    user_id: int, embedding_id: int, db: DbSession, auth: AuthFlexibleDep
+) -> FileResponse:
     embedding = db.get(FaceEmbedding, embedding_id)
     if embedding is None or embedding.user_id != user_id or not embedding.image_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
+
+    # Enrollment photos belong to the tenant that owns the subject.
+    user = db.get(User, user_id)
+    if user is None or (not auth.is_admin and user.organization_id != auth.organization_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
 
     try:
@@ -448,10 +546,8 @@ def get_enrollment_image(user_id: int, embedding_id: int, db: DbSession) -> File
     summary="Delete a user, their embeddings, and enrollment photos",
     dependencies=[Depends(require_api_key)],
 )
-def delete_user(user_id: int, db: DbSession, manager: ManagerDep) -> Response:
-    user = db.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+def delete_user(user_id: int, db: DbSession, manager: ManagerDep, auth: AuthDep) -> Response:
+    user = _get_user_or_404(db, user_id, auth)
 
     try:
         # Explicit cleanup keeps deletion correct on databases migrated from the

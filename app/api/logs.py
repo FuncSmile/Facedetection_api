@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy import distinct, func, select
 
-from app.api.deps import DbSession
+from app.api.deps import AuthDep, AuthFlexibleDep, DbSession, resolve_org_scope
 from app.config import settings
 from app.models import Camera, DetectionLog, User
 from app.schemas import (
@@ -42,6 +42,7 @@ def _naive_utc(value: datetime | None) -> datetime | None:
 )
 def list_logs(
     db: DbSession,
+    auth: AuthDep,
     camera_id: Annotated[int | None, Query(ge=1)] = None,
     user_id: Annotated[int | None, Query(ge=1)] = None,
     organization_id: Annotated[int | None, Query(ge=1)] = None,
@@ -65,6 +66,7 @@ def list_logs(
         filters.append(DetectionLog.camera_id == camera_id)
     if user_id is not None:
         filters.append(DetectionLog.user_id == user_id)
+    organization_id = resolve_org_scope(auth, organization_id)
     if organization_id is not None:
         filters.append(DetectionLog.organization_id == organization_id)
     if event_type is not None:
@@ -124,11 +126,13 @@ def list_logs(
 )
 def detection_stats(
     db: DbSession,
+    auth: AuthDep,
     period_hours: Annotated[int, Query(ge=1, le=720)] = 24,
     organization_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> DetectionStatsResponse:
     since = utcnow() - timedelta(hours=period_hours)
     base_filters = [DetectionLog.detected_at >= since]
+    organization_id = resolve_org_scope(auth, organization_id)
     if organization_id is not None:
         base_filters.append(DetectionLog.organization_id == organization_id)
 
@@ -195,9 +199,15 @@ def detection_stats(
     dependencies=[Depends(require_api_key_flexible)],
     response_class=FileResponse,
 )
-def get_log_snapshot(log_id: int, db: DbSession) -> FileResponse:
+def get_log_snapshot(
+    log_id: int, db: DbSession, auth: AuthFlexibleDep
+) -> FileResponse:
     log = db.get(DetectionLog, log_id)
-    if log is None or not log.snapshot_path:
+    if (
+        log is None
+        or not log.snapshot_path
+        or (not auth.is_admin and log.organization_id != auth.organization_id)
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Snapshot not found")
 
     try:

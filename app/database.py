@@ -1,4 +1,8 @@
-"""SQLAlchemy engine, session factory, and SQLite pragmas."""
+"""SQLAlchemy engine, session factory, and dialect-specific tuning.
+
+The application targets PostgreSQL.  SQLite remains supported so the test
+suite can run against a throwaway file database without a server.
+"""
 
 from __future__ import annotations
 
@@ -15,12 +19,18 @@ logger = logging.getLogger(__name__)
 
 _is_sqlite = settings.resolved_database_url.startswith("sqlite")
 
-engine = create_engine(
-    settings.resolved_database_url,
-    echo=settings.database_echo,
-    pool_pre_ping=True,
-    connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {},
-)
+_engine_options: dict[str, object] = {
+    "echo": settings.database_echo,
+    "pool_pre_ping": True,
+}
+if _is_sqlite:
+    _engine_options["connect_args"] = {"check_same_thread": False, "timeout": 30}
+else:
+    # PostgreSQL: recycle connections before the server/proxy drops them and
+    # keep a small pool suitable for the API plus stream workers.
+    _engine_options.update(pool_size=5, max_overflow=10, pool_recycle=1800)
+
+engine = create_engine(settings.resolved_database_url, **_engine_options)
 
 
 if _is_sqlite:

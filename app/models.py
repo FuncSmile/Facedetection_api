@@ -41,6 +41,12 @@ class Organization(Base):
         String(32), nullable=False, default="GENERAL",
     )
     webhook_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    # SHA-256 digest of the tenant's API key. The plaintext key is never stored.
+    api_key_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True,
+    )
+    # Last four characters, shown in the UI so administrators can identify a key.
+    api_key_hint: Mapped[str | None] = mapped_column(String(8), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
     users: Mapped[list["User"]] = relationship(

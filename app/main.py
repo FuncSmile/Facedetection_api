@@ -152,11 +152,18 @@ app.add_middleware(SecurityHeadersMiddleware)
 if settings.trusted_host_list != ["*"]:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_host_list)
 
-app.include_router(organizations.router, prefix=settings.api_prefix)
-app.include_router(users.router, prefix=settings.api_prefix)
-app.include_router(cameras.router, prefix=settings.api_prefix)
-app.include_router(logs.router, prefix=settings.api_prefix)
-app.include_router(health.router, prefix=settings.api_prefix)
+# Never let a malformed API_PREFIX crash the app at import time: FastAPI
+# requires either an empty prefix or one that starts with "/".
+API_PREFIX = (settings.api_prefix or "").strip()
+if API_PREFIX and not API_PREFIX.startswith("/"):
+    API_PREFIX = f"/{API_PREFIX}"
+API_PREFIX = "" if API_PREFIX == "/" else API_PREFIX.rstrip("/")
+
+app.include_router(organizations.router, prefix=API_PREFIX)
+app.include_router(users.router, prefix=API_PREFIX)
+app.include_router(cameras.router, prefix=API_PREFIX)
+app.include_router(logs.router, prefix=API_PREFIX)
+app.include_router(health.router, prefix=API_PREFIX)
 
 # Convenience probe for container/orchestrator health checks (not in OpenAPI).
 app.add_api_route(
@@ -171,7 +178,7 @@ app.add_api_route(
 
 @app.get("/", response_model=ApiInfoResponse, tags=["Info"], summary="Service information")
 def root() -> ApiInfoResponse:
-    prefix = settings.api_prefix
+    prefix = API_PREFIX
     return ApiInfoResponse(
         name=settings.app_name,
         version=settings.app_version,

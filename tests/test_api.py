@@ -276,6 +276,110 @@ def test_organization_can_clear_webhook_url() -> None:
         client.delete(f"/api/organizations/{org_id}", headers=headers)
 
 
+def test_user_patch_updates_profile_without_moving_tenant() -> None:
+    with TestClient(app) as client:
+        headers = {"X-API-Key": "test-key"}
+        organization = client.post(
+            "/api/organizations",
+            headers=headers,
+            json={"name": "Profile Update Tenant"},
+        )
+        assert organization.status_code == 201
+        organization_id = organization.json()["id"]
+
+        with SessionLocal() as db:
+            user = User(
+                organization_id=organization_id,
+                name="Original Name",
+                role_or_status="Staff",
+                status_tag="REGISTERED",
+                metadata_json="{}",
+            )
+            db.add(user)
+            db.commit()
+            user_id = user.id
+
+        response = client.patch(
+            f"/api/users/{user_id}",
+            headers=headers,
+            json={
+                "name": "Updated Name",
+                "role_or_status": "Manager",
+                "status_tag": "vip",
+                "additional_info": "Updated details",
+                "metadata_json": '{"department":"Ops"}',
+            },
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["name"] == "Updated Name"
+        assert body["organization_id"] == organization_id
+        assert body["status_tag"] == "VIP"
+        assert body["additional_info"] == "Updated details"
+        assert body["metadata_json"] == '{"department":"Ops"}'
+
+        empty_patch = client.patch(f"/api/users/{user_id}", headers=headers, json={})
+        assert empty_patch.status_code == 422
+        invalid_metadata = client.patch(
+            f"/api/users/{user_id}",
+            headers=headers,
+            json={"metadata_json": "{invalid"},
+        )
+        assert invalid_metadata.status_code == 422
+
+        client.delete(f"/api/organizations/{organization_id}", headers=headers)
+
+
+def test_camera_patch_updates_configuration_without_exposing_credentials() -> None:
+    with TestClient(app) as client:
+        headers = {"X-API-Key": "test-key"}
+        created = client.post(
+            "/api/cameras",
+            headers=headers,
+            json={
+                "location_name": "Old Camera Name",
+                "brand": "CUSTOM",
+                "custom_rtsp_url": "rtsp://camera.example.com/old",
+                "is_active": False,
+            },
+        )
+        assert created.status_code == 201
+        camera_id = created.json()["id"]
+
+        response = client.patch(
+            f"/api/cameras/{camera_id}",
+            headers=headers,
+            json={
+                "location_name": "Updated Camera Name",
+                "custom_rtsp_url": "rtsp://operator:secret@example.com/new",
+                "alert_on_unknown": True,
+                "is_active": False,
+            },
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["location_name"] == "Updated Camera Name"
+        assert body["custom_rtsp_url"] == "rtsp://example.com/new"
+        assert "secret" not in body["display_url"]
+        assert body["alert_on_unknown"] is True
+        assert body["is_active"] is False
+
+        with SessionLocal() as db:
+            camera = db.get(Camera, camera_id)
+            assert camera is not None
+            assert camera.rtsp_url == "rtsp://example.com/new"
+            assert camera.password_encrypted is not None
+            assert "secret" not in camera.password_encrypted
+
+        invalid = client.patch(
+            f"/api/cameras/{camera_id}",
+            headers=headers,
+            json={"custom_rtsp_url": "file://invalid"},
+        )
+        assert invalid.status_code == 422
+        client.delete(f"/api/cameras/{camera_id}", headers=headers)
+
+
 def test_security_organization_defaults_alert_on_unknown() -> None:
     with TestClient(app) as client:
         headers = {"X-API-Key": "test-key"}
@@ -375,3 +479,176 @@ def test_delete_organization_removes_children() -> None:
                 )
                 == 0
             )
+
+
+def test_tenant_keys_isolate_camera_and_detection_data() -> None:
+    with TestClient(app) as client:
+        admin_headers = {"X-API-Key": "test-key"}
+        organizations = []
+        tenant_headers = []
+        for name in ("Isolation Tenant A", "Isolation Tenant B"):
+            created = client.post(
+                "/api/organizations",
+                headers=admin_headers,
+                json={"name": name, "category": "GENERAL"},
+            )
+            assert created.status_code == 201
+            org_id = created.json()["id"]
+            organizations.append(org_id)
+
+            key_response = client.post(
+                f"/api/organizations/{org_id}/api-key",
+                headers=admin_headers,
+            )
+            assert key_response.status_code == 200
+            tenant_headers.append({"X-API-Key": key_response.json()["api_key"]})
+
+        with SessionLocal() as db:
+            users = [
+                User(organization_id=org_id, name=f"Subject {index}", role_or_status="Staff")
+                for index, org_id in enumerate(organizations)
+            ]
+            cameras = [
+                Camera(
+                    organization_id=org_id,
+                    location_name=f"Camera {index}",
+                    brand="CUSTOM",
+                    source_type="rtsp",
+                    rtsp_url="rtsp://example.com/stream",
+                    is_active=False,
+                )
+                for index, org_id in enumerate(organizations)
+            ]
+            db.add_all([*users, *cameras])
+            db.flush()
+            logs = [
+                DetectionLog(
+                    organization_id=org_id,
+                    user_id=users[index].id,
+                    camera_id=cameras[index].id,
+                    event_type="VERIFIED",
+                    confidence_score=0.9,
+                    is_known=True,
+                    snapshot_path=f"snapshots/camera_{cameras[index].id}/face.jpg",
+                )
+                for index, org_id in enumerate(organizations)
+            ]
+            db.add_all(logs)
+            db.commit()
+            camera_ids = [camera.id for camera in cameras]
+            log_ids = [log.id for log in logs]
+
+        tenant_a, tenant_b = tenant_headers
+        tenant_a_org, tenant_b_org = organizations
+
+        tenant_health = client.get("/api/health", headers=tenant_a)
+        assert tenant_health.status_code == 200
+        assert tenant_health.json()["cameras_total"] == 1
+        assert tenant_health.json()["organizations_total"] == 1
+        assert tenant_health.json()["users_cached"] == 0
+        assert tenant_health.json()["embeddings_cached"] == 0
+
+        camera_list = client.get("/api/cameras", headers=tenant_a)
+        assert camera_list.status_code == 200
+        assert {item["id"] for item in camera_list.json()["items"]} == {camera_ids[0]}
+
+        logs_list = client.get("/api/logs", headers=tenant_a)
+        assert logs_list.status_code == 200
+        assert {item["id"] for item in logs_list.json()["items"]} == {log_ids[0]}
+        assert logs_list.json()["items"][0]["user_name"] == "Subject 0"
+
+        stats = client.get("/api/logs/stats", headers=tenant_a)
+        assert stats.status_code == 200
+        assert stats.json()["total_detections"] == 1
+        assert [item["user_id"] for item in stats.json()["top_users"]] == [
+            users[0].id
+        ]
+
+        for path in (
+            f"/api/cameras/{camera_ids[1]}",
+            f"/api/cameras/{camera_ids[1]}/stream",
+            f"/api/cameras/{camera_ids[1]}/snapshot",
+            f"/api/logs/{log_ids[1]}/snapshot",
+        ):
+            response = client.get(path, headers=tenant_a)
+            assert response.status_code == 404, path
+
+        assert client.patch(
+            f"/api/cameras/{camera_ids[1]}/toggle", headers=tenant_a, json={"is_active": True}
+        ).status_code == 404
+        assert client.patch(
+            f"/api/users/{users[1].id}",
+            headers=tenant_a,
+            json={"name": "Cross-tenant edit"},
+        ).status_code == 404
+        assert client.patch(
+            f"/api/cameras/{camera_ids[1]}",
+            headers=tenant_a,
+            json={"location_name": "Cross-tenant edit"},
+        ).status_code == 404
+        assert client.patch(
+            f"/api/organizations/{tenant_b_org}",
+            headers=tenant_a,
+            json={"name": "Cross-tenant edit"},
+        ).status_code == 404
+        own_user_edit = client.patch(
+            f"/api/users/{users[0].id}",
+            headers=tenant_a,
+            json={"name": "Tenant A edited subject"},
+        )
+        assert own_user_edit.status_code == 200
+        assert own_user_edit.json()["organization_id"] == tenant_a_org
+        own_camera_edit = client.patch(
+            f"/api/cameras/{camera_ids[0]}",
+            headers=tenant_a,
+            json={"location_name": "Tenant A edited camera"},
+        )
+        assert own_camera_edit.status_code == 200
+        assert own_camera_edit.json()["organization_id"] == tenant_a_org
+        assert client.post(
+            f"/api/cameras/{camera_ids[1]}/restart", headers=tenant_a
+        ).status_code == 404
+        assert client.delete(
+            f"/api/cameras/{camera_ids[1]}", headers=tenant_a
+        ).status_code == 404
+        assert client.get(
+            f"/api/cameras?organization_id={tenant_b_org}", headers=tenant_a
+        ).status_code == 403
+        assert client.get(
+            f"/api/logs?organization_id={tenant_b_org}", headers=tenant_a
+        ).status_code == 403
+        assert client.get(
+            f"/api/logs/stats?organization_id={tenant_b_org}", headers=tenant_a
+        ).status_code == 403
+
+        cross_tenant_camera = client.post(
+            "/api/cameras",
+            headers=tenant_a,
+            json={
+                "organization_id": tenant_b_org,
+                "location_name": "Spoofed camera",
+                "brand": "CUSTOM",
+                "custom_rtsp_url": "rtsp://example.com/stream",
+                "is_active": False,
+            },
+        )
+        assert cross_tenant_camera.status_code == 403
+
+        own_camera = client.post(
+            "/api/cameras",
+            headers=tenant_a,
+            json={
+                "location_name": "Tenant A new camera",
+                "brand": "CUSTOM",
+                "custom_rtsp_url": "rtsp://example.com/stream",
+                "is_active": False,
+            },
+        )
+        assert own_camera.status_code == 201
+        assert own_camera.json()["organization_id"] == tenant_a_org
+
+        tenant_b_logs = client.get("/api/logs", headers=tenant_b)
+        assert {item["id"] for item in tenant_b_logs.json()["items"]} == {log_ids[1]}
+
+        client.delete(f"/api/organizations/{tenant_a_org}", headers=admin_headers)
+        client.delete(f"/api/organizations/{tenant_b_org}", headers=admin_headers)

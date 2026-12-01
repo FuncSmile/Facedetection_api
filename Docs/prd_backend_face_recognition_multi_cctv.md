@@ -13,7 +13,7 @@ Sistem ini dirancang untuk lingkungan tertutup (*closed-loop*) seperti kafe, sek
 ## 2. Tech Stack & Dependensi Wajib
 Gunakan pustaka Python berikut untuk membangun sistem:
 * **Web Framework & API:** `fastapi`, `uvicorn`, `python-multipart`
-* **Database & ORM:** `sqlalchemy` (SQLite untuk tahap pengembangan/riset, mudah dimigrasi ke PostgreSQL)
+* **Database & ORM:** `sqlalchemy` + `psycopg` (PostgreSQL sebagai database utama)
 * **Computer Vision & Face Detection:** `opencv-python` (menggunakan `cv2.FaceDetectorYN` / model ONNX **YuNet** yang tahan terhadap sudut wajah menoleh kiri/kanan)
 * **Face Recognition (Feature Extraction):** `deepface`, `tf-keras` (menggunakan model `Facenet512`)
 * **Komputasi Numerik:** `numpy`

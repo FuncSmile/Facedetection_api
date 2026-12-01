@@ -5,13 +5,20 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Annotated
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, select
 
-from app.api.deps import DbSession, ManagerDep
+from app.api.deps import (
+    AuthDep,
+    AuthFlexibleDep,
+    DbSession,
+    ManagerDep,
+    resolve_org_scope,
+)
 from app.config import settings
 from app.database import SessionLocal
 from app.models import Camera, DetectionLog, Organization
@@ -24,8 +31,16 @@ from app.schemas import (
     CameraTestRequest,
     CameraTestResponse,
     CameraToggleRequest,
+    CameraUpdate,
 )
-from app.security import encrypt_secret, rate_limit, require_api_key, require_api_key_flexible
+from app.security import (
+    AuthContext,
+    decrypt_secret,
+    encrypt_secret,
+    rate_limit,
+    require_api_key,
+    require_api_key_flexible,
+)
 from app.services import storage
 from app.services.camera_source import (
     display_camera_url,
@@ -34,7 +49,7 @@ from app.services.camera_source import (
 )
 from app.services.rtsp_builder import SUPPORTED_BRANDS, source_type_from_brand
 from app.services.video_source import frame_to_jpeg_base64, probe_source
-from app.utils import mask_url
+from app.utils import mask_url, split_url_credentials
 from app.workers.stream_manager import StreamManager
 
 logger = logging.getLogger(__name__)
@@ -55,6 +70,8 @@ def _to_out(camera: Camera, manager: StreamManager) -> CameraOut:
         port=camera.port,
         username=camera.username,
         device_index=camera.device_index,
+        custom_rtsp_url=split_url_credentials(camera.rtsp_url)[0],
+        rtsp_subtype=_camera_rtsp_subtype(camera),
         alert_on_unknown=camera.alert_on_unknown,
         is_active=camera.is_active,
         is_webcam=camera.source_type == "webcam",
@@ -73,14 +90,26 @@ def _to_out(camera: Camera, manager: StreamManager) -> CameraOut:
     )
 
 
-def _get_camera_or_404(db, camera_id: int) -> Camera:  # type: ignore[no-untyped-def]
+def _camera_rtsp_subtype(camera: Camera) -> int:
+    try:
+        parsed = urlsplit(camera.rtsp_url)
+        if camera.brand in {"IMOU", "DAHUA"}:
+            return 0 if parse_qs(parsed.query).get("subtype") == ["0"] else 1
+        if camera.brand == "HIKVISION" and parsed.path.endswith("/101"):
+            return 0
+    except ValueError:
+        logger.warning("Could not infer RTSP subtype for camera %s", camera.id)
+    return 1
+
+
+def _get_camera_or_404(db, camera_id: int, auth: AuthContext) -> Camera:  # type: ignore[no-untyped-def]
     camera = db.get(Camera, camera_id)
-    if camera is None:
+    if camera is None or (not auth.is_admin and camera.organization_id != auth.organization_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camera not found")
     return camera
 
 
-def _assert_camera_exists(camera_id: int) -> None:
+def _assert_camera_access(camera_id: int, auth: AuthContext) -> None:
     """Check existence with a short-lived session.
 
     Streaming responses keep their request dependencies (and therefore a
@@ -88,7 +117,10 @@ def _assert_camera_exists(camera_id: int) -> None:
     session here avoids holding one pooled connection per MJPEG viewer.
     """
     with SessionLocal() as session:
-        if session.get(Camera, camera_id) is None:
+        camera = session.get(Camera, camera_id)
+        if camera is None or (
+            not auth.is_admin and camera.organization_id != auth.organization_id
+        ):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Camera not found"
             )
@@ -207,16 +239,18 @@ async def create_camera(
     payload: CameraCreate,
     db: DbSession,
     manager: ManagerDep,
+    auth: AuthDep,
 ) -> CameraOut:
+    organization_id = resolve_org_scope(auth, payload.organization_id)
     # Validate organization_id if provided.  SECURITY organizations default to
     # alerting on unknown faces unless the client explicitly overrides it.
     alert_on_unknown = payload.alert_on_unknown
-    if payload.organization_id is not None:
-        org = db.get(Organization, payload.organization_id)
+    if organization_id is not None:
+        org = db.get(Organization, organization_id)
         if org is None:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Organization with id {payload.organization_id} does not exist.",
+                detail=f"Organization with id {organization_id} does not exist.",
             )
         if "alert_on_unknown" not in payload.model_fields_set:
             alert_on_unknown = org.category == "SECURITY"
@@ -256,7 +290,7 @@ async def create_camera(
             )
 
     camera = Camera(
-        organization_id=payload.organization_id,
+        organization_id=organization_id,
         location_name=payload.location_name.strip(),
         brand=payload.brand,
         source_type=prepared.source_type,
@@ -303,8 +337,10 @@ async def create_camera(
 def list_cameras(
     db: DbSession,
     manager: ManagerDep,
+    auth: AuthDep,
     organization_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> CameraListResponse:
+    organization_id = resolve_org_scope(auth, organization_id)
     query = select(Camera)
     if organization_id is not None:
         query = query.where(Camera.organization_id == organization_id)
@@ -323,8 +359,142 @@ def list_cameras(
     summary="Get one camera",
     dependencies=[Depends(require_api_key)],
 )
-def get_camera(camera_id: int, db: DbSession, manager: ManagerDep) -> CameraOut:
-    return _to_out(_get_camera_or_404(db, camera_id), manager)
+def get_camera(camera_id: int, db: DbSession, manager: ManagerDep, auth: AuthDep) -> CameraOut:
+    return _to_out(_get_camera_or_404(db, camera_id, auth), manager)
+
+
+@router.patch(
+    "/{camera_id}",
+    response_model=CameraOut,
+    summary="Update a camera's location or connection settings",
+    dependencies=[Depends(require_api_key)],
+)
+async def update_camera(
+    camera_id: int,
+    payload: CameraUpdate,
+    db: DbSession,
+    manager: ManagerDep,
+    auth: AuthDep,
+) -> CameraOut:
+    camera = _get_camera_or_404(db, camera_id, auth)
+    fields = payload.model_fields_set
+    if not fields or fields == {"verify_connection"}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide at least one camera field to update.",
+        )
+    if any(
+        field in fields and getattr(payload, field) is None
+        for field in ("location_name", "brand", "alert_on_unknown", "is_active")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="location_name, brand, alert_on_unknown, and is_active cannot be null.",
+        )
+
+    connection_fields = {
+        "brand",
+        "source_type",
+        "ip_address",
+        "port",
+        "username",
+        "password",
+        "custom_rtsp_url",
+        "device_index",
+        "rtsp_subtype",
+    }
+    prepared = None
+    if fields.intersection(connection_fields) or payload.verify_connection:
+        brand = payload.brand if payload.brand is not None else camera.brand
+        try:
+            prepared = prepare_camera_source(
+                brand=brand,
+                source_type=payload.source_type
+                if "source_type" in fields
+                else camera.source_type,
+                ip_address=payload.ip_address
+                if "ip_address" in fields
+                else camera.ip_address,
+                port=payload.port if "port" in fields else camera.port,
+                username=payload.username if "username" in fields else camera.username,
+                password=payload.password
+                if "password" in fields
+                else decrypt_secret(camera.password_encrypted),
+                custom_rtsp_url=payload.custom_rtsp_url
+                if "custom_rtsp_url" in fields
+                else camera.rtsp_url,
+                device_index=payload.device_index
+                if "device_index" in fields
+                else camera.device_index,
+                rtsp_subtype=payload.rtsp_subtype
+                if payload.rtsp_subtype is not None
+                else _camera_rtsp_subtype(camera),
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+
+        if len(prepared.base_url) > 1000:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Resolved camera URL is too long (maximum 1000 characters).",
+            )
+        if payload.verify_connection:
+            probe = await run_in_threadpool(
+                probe_source,
+                full_url_from_prepared(prepared),
+                settings.camera_open_timeout_ms,
+            )
+            if not probe.success:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Connection verification failed: {probe.message}",
+                )
+
+    restart_worker = bool(
+        fields.intersection(connection_fields)
+        or {"location_name", "alert_on_unknown", "is_active"}.intersection(fields)
+    )
+    if restart_worker:
+        manager.stop_camera(camera.id)
+
+    if payload.location_name is not None:
+        camera.location_name = payload.location_name.strip()
+    if payload.alert_on_unknown is not None:
+        camera.alert_on_unknown = payload.alert_on_unknown
+    if payload.is_active is not None:
+        camera.is_active = payload.is_active
+    if prepared is not None and fields.intersection(connection_fields):
+        camera.brand = payload.brand or camera.brand
+        camera.source_type = prepared.source_type
+        camera.ip_address = prepared.ip_address
+        camera.port = prepared.port
+        camera.username = prepared.username
+        camera.password_encrypted = encrypt_secret(prepared.password)
+        camera.rtsp_url = prepared.base_url
+        camera.device_index = prepared.device_index
+
+    try:
+        db.commit()
+        db.refresh(camera)
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to update camera %s", camera_id)
+        if restart_worker:
+            db.refresh(camera)
+            if camera.is_active:
+                manager.start_camera(camera)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not update the camera.",
+        ) from None
+
+    if restart_worker and camera.is_active:
+        manager.start_camera(camera)
+
+    logger.info("Camera %s updated", camera.id)
+    return _to_out(camera, manager)
 
 
 @router.patch(
@@ -337,9 +507,10 @@ def toggle_camera(
     camera_id: int,
     db: DbSession,
     manager: ManagerDep,
+    auth: AuthDep,
     payload: Annotated[CameraToggleRequest | None, Body()] = None,
 ) -> CameraOut:
-    camera = _get_camera_or_404(db, camera_id)
+    camera = _get_camera_or_404(db, camera_id, auth)
     requested = payload.is_active if payload is not None else None
     camera.is_active = (not camera.is_active) if requested is None else bool(requested)
 
@@ -367,8 +538,8 @@ def toggle_camera(
     summary="Restart a camera worker (useful after changing Wi-Fi)",
     dependencies=[Depends(require_api_key)],
 )
-def restart_camera(camera_id: int, db: DbSession, manager: ManagerDep) -> CameraOut:
-    camera = _get_camera_or_404(db, camera_id)
+def restart_camera(camera_id: int, db: DbSession, manager: ManagerDep, auth: AuthDep) -> CameraOut:
+    camera = _get_camera_or_404(db, camera_id, auth)
     if not camera.is_active:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -385,8 +556,8 @@ def restart_camera(camera_id: int, db: DbSession, manager: ManagerDep) -> Camera
     summary="Delete a camera and its detection history",
     dependencies=[Depends(require_api_key)],
 )
-def delete_camera(camera_id: int, db: DbSession, manager: ManagerDep) -> Response:
-    camera = _get_camera_or_404(db, camera_id)
+def delete_camera(camera_id: int, db: DbSession, manager: ManagerDep, auth: AuthDep) -> Response:
+    camera = _get_camera_or_404(db, camera_id, auth)
     manager.remove_camera(camera.id)
 
     try:
@@ -418,8 +589,9 @@ async def stream_camera(
     camera_id: int,
     request: Request,
     manager: ManagerDep,
+    auth: AuthFlexibleDep,
 ) -> StreamingResponse:
-    _assert_camera_exists(camera_id)
+    _assert_camera_access(camera_id, auth)
     if not manager.is_streaming(camera_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -465,9 +637,10 @@ async def stream_camera(
 async def snapshot_camera(
     camera_id: int,
     manager: ManagerDep,
+    auth: AuthFlexibleDep,
     timeout: Annotated[float, Query(ge=0.5, le=10.0)] = 3.0,
 ) -> Response:
-    _assert_camera_exists(camera_id)
+    _assert_camera_access(camera_id, auth)
     if not manager.is_streaming(camera_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
