@@ -13,7 +13,6 @@ from app.services.event_dispatcher import (
 def test_build_event_creates_valid_payload() -> None:
     event = build_event(
         event_type="VERIFIED",
-        organization_id=1,
         camera_id=3,
         location_name="Pintu Masuk",
         subject_name="Muhamad Fadli",
@@ -24,7 +23,6 @@ def test_build_event_creates_valid_payload() -> None:
     )
     assert isinstance(event, WebhookEvent)
     assert event.event_type == "VERIFIED"
-    assert event.organization_id == 1
     assert event.subject_name == "Muhamad Fadli"
     assert event.confidence_score == 0.87
     assert event.timestamp.endswith("Z")
@@ -33,7 +31,6 @@ def test_build_event_creates_valid_payload() -> None:
 def test_build_event_clamps_confidence() -> None:
     event = build_event(
         event_type="UNKNOWN_ALERT",
-        organization_id=1,
         camera_id=1,
         location_name="Test",
         confidence_score=1.5,
@@ -42,7 +39,6 @@ def test_build_event_clamps_confidence() -> None:
 
     event2 = build_event(
         event_type="UNKNOWN_ALERT",
-        organization_id=1,
         camera_id=1,
         location_name="Test",
         confidence_score=-0.5,
@@ -56,7 +52,6 @@ def test_dispatcher_lifecycle() -> None:
     # Should not raise even if URL is invalid (best-effort).
     event = build_event(
         event_type="VERIFIED",
-        organization_id=1,
         camera_id=1,
         location_name="Test",
     )
@@ -77,7 +72,6 @@ def test_dispatcher_ignores_empty_url() -> None:
     dispatcher.start()
     event = build_event(
         event_type="VERIFIED",
-        organization_id=1,
         camera_id=1,
         location_name="Test",
     )

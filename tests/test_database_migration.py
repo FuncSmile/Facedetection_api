@@ -13,8 +13,8 @@ def test_ensure_missing_columns_migrates_legacy_sqlite_schema(
     tmp_path: Path, monkeypatch
 ) -> None:
     db_path = tmp_path / "legacy.db"
-    # Create legacy schema without organization_id, status_tag, metadata_json,
-    # alert_on_unknown, or event_type.
+    # Create legacy schema without newer columns (status_tag, metadata_json,
+    # alert_on_unknown, event_type, etc.).
     with sqlite3.connect(db_path) as conn:
         conn.executescript(
             """
@@ -63,25 +63,22 @@ def test_ensure_missing_columns_migrates_legacy_sqlite_schema(
         database_module._ensure_missing_columns()
 
         inspector = inspect(test_engine)
-        assert "organizations" in inspector.get_table_names()
 
         user_cols = {c["name"] for c in inspector.get_columns("users")}
-        assert {"organization_id", "status_tag", "metadata_json"} <= user_cols
+        assert {"status_tag", "metadata_json"} <= user_cols
 
         camera_cols = {c["name"] for c in inspector.get_columns("cameras")}
-        assert {"organization_id", "alert_on_unknown"} <= camera_cols
+        assert "alert_on_unknown" in camera_cols
 
         log_cols = {c["name"] for c in inspector.get_columns("detection_logs")}
-        assert {"organization_id", "event_type"} <= log_cols
+        assert "event_type" in log_cols
 
         user_indexes = {i["name"] for i in inspector.get_indexes("users")}
-        assert {"ix_users_organization_id", "ix_users_status_tag"} <= user_indexes
-        camera_indexes = {i["name"] for i in inspector.get_indexes("cameras")}
-        assert "ix_cameras_organization_id" in camera_indexes
+        assert "ix_users_status_tag" in user_indexes
         log_indexes = {i["name"] for i in inspector.get_indexes("detection_logs")}
-        assert {"ix_detection_logs_organization_id", "ix_detection_logs_event_type"} <= log_indexes
+        assert "ix_detection_logs_event_type" in log_indexes
 
         with test_engine.connect() as conn:
-            conn.execute(text("SELECT organization_id, alert_on_unknown FROM cameras"))
+            conn.execute(text("SELECT alert_on_unknown FROM cameras"))
     finally:
         test_engine.dispose()

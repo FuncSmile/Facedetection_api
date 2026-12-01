@@ -9,7 +9,7 @@ from sqlalchemy import func, select, text
 
 from app.api.deps import DbSession
 from app.config import settings
-from app.models import Camera, Organization
+from app.models import Camera
 from app.schemas import HealthResponse
 from app.security import AuthContext, optional_api_key
 from app.services.face_engine import get_face_engine
@@ -37,34 +37,10 @@ def health_check(
     counts = manager.counts() if manager is not None else {"total": 0, "online": 0, "reconnecting": 0}
     cache = engine.store.stats()
 
-    if auth is not None and auth.is_admin:
-        embeddings_cached = int(cache.get("embeddings") or 0)
-        users_cached = int(cache.get("users") or 0)
-        cameras_total = db.scalar(select(func.count(Camera.id))) or 0
-        cameras_online = int(counts.get("online", 0))
-        cameras_reconnecting = int(counts.get("reconnecting", 0))
-        organizations_total = db.scalar(select(func.count(Organization.id))) or 0
-    elif auth is not None:
-        embeddings_cached = 0
-        users_cached = 0
-        cameras_total = (
-            db.scalar(
-                select(func.count(Camera.id)).where(
-                    Camera.organization_id == auth.organization_id
-                )
-            )
-            or 0
-        )
-        cameras_online = 0
-        cameras_reconnecting = 0
-        organizations_total = 1
-    else:
-        embeddings_cached = 0
-        users_cached = 0
-        cameras_total = 0
-        cameras_online = 0
-        cameras_reconnecting = 0
-        organizations_total = 0
+    embeddings_cached = int(cache.get("embeddings") or 0)
+    users_cached = int(cache.get("users") or 0)
+    cameras_total = db.scalar(select(func.count(Camera.id))) or 0
+
     engine_error = engine.error
     healthy = database == "ok" and engine_error is None
 
@@ -81,8 +57,7 @@ def health_check(
         similarity_threshold=settings.similarity_threshold,
         api_key_enabled=bool(settings.api_key.strip()),
         cameras_total=int(cameras_total),
-        cameras_online=cameras_online,
-        cameras_reconnecting=cameras_reconnecting,
-        organizations_total=int(organizations_total),
+        cameras_online=int(counts.get("online", 0)),
+        cameras_reconnecting=int(counts.get("reconnecting", 0)),
         time=utcnow(),
     )

@@ -7,13 +7,6 @@ Architecture per camera:
 Inference runs in a shared executor rather than the reader thread so a slow
 model never blocks frame reading (which would create RTSP latency). Only one
 inference job per camera is in flight at a time; intermediate frames are dropped.
-
-Multi-tenant additions
-----------------------
-* ``record_detection`` now resolves the ``event_type`` based on
-  ``User.status_tag`` and ``Camera.alert_on_unknown``.
-* When the camera's organization has a ``webhook_url``, events are dispatched
-  asynchronously via ``EventDispatcher``.
 """
 
 from __future__ import annotations
@@ -51,7 +44,7 @@ def resolve_event_type(
     status_tag: str | None,
     alert_on_unknown: bool,
 ) -> str:
-    """Determine the event_type for a detection based on the multi-tenant spec.
+    """Determine the event_type for a detection.
 
     * ``BLACKLIST_ALERT`` — the subject's ``status_tag`` is ``BLACKLIST``.
     * ``UNKNOWN_ALERT``  — the face is unknown **and** the camera has
@@ -198,7 +191,6 @@ class CameraWorker(threading.Thread):
         location_name: str,
         display_url: str,
         *,
-        organization_id: int | None = None,
         alert_on_unknown: bool = False,
     ) -> None:
         super().__init__(name=f"camera-{runtime.camera_id}", daemon=True)
@@ -208,7 +200,6 @@ class CameraWorker(threading.Thread):
         self._source_url = source_url
         self._location_name = location_name
         self._display_url = display_url
-        self._organization_id = organization_id
         self._alert_on_unknown = alert_on_unknown
 
         self._stop_event = threading.Event()
@@ -398,12 +389,7 @@ class CameraWorker(threading.Thread):
                 logger.warning("Camera %s embedding failed: %s", self.camera_id, exc)
                 continue
 
-            # Matching is scoped to the camera's organization so one tenant can
-            # never identify another tenant's enrolled subjects.
-            match = self.manager.engine.store.match(
-                embedding,
-                organization_id=self._organization_id,
-            )
+            match = self.manager.engine.store.match(embedding)
             result = self._handle_match(crop, detection, match)
             results.append(result)
 
@@ -432,7 +418,6 @@ class CameraWorker(threading.Thread):
                 subject_id,
                 settings.detection_cooldown_seconds,
             ):
-                # One short-lived query returns both fields used below.
                 status_tag, metadata_json = (
                     self._lookup_subject(subject_id) if subject_id else (None, None)
                 )
@@ -447,7 +432,6 @@ class CameraWorker(threading.Thread):
                 self.manager.record_detection(
                     camera_id=self.camera_id,
                     user_id=subject_id,
-                    organization_id=self._organization_id,
                     camera_location=self._location_name,
                     score=match.score,
                     snapshot_path=snapshot_path,
@@ -600,33 +584,8 @@ class StreamManager:
         self._event_dispatcher: EventDispatcher = get_event_dispatcher()
         self._workers: dict[int, CameraWorker] = {}
         self._runtimes: dict[int, CameraRuntime] = {}
-        # Cache organization webhook URLs to avoid a DB query on every detection.
-        self._org_webhooks: dict[int, str | None] = {}
         self._lock = threading.RLock()
         self._shutting_down = False
-
-    # ------------------------------------------------------------------
-    # Organization webhook cache
-    # ------------------------------------------------------------------
-    def refresh_org_webhooks(self) -> None:
-        """Reload all organization webhook URLs from the database."""
-        try:
-            from app.models import Organization  # noqa: PLC0415
-
-            with SessionLocal() as session:
-                orgs = session.execute(
-                    select(Organization.id, Organization.webhook_url)
-                ).all()
-            with self._lock:
-                self._org_webhooks = {org_id: url for org_id, url in orgs}
-        except Exception:  # noqa: BLE001
-            logger.debug("Could not refresh organization webhook cache")
-
-    def _get_webhook_url(self, organization_id: int | None) -> str | None:
-        if organization_id is None:
-            return None
-        with self._lock:
-            return self._org_webhooks.get(organization_id)
 
     # ------------------------------------------------------------------
     # Camera lifecycle
@@ -657,7 +616,6 @@ class StreamManager:
             source_url=source_url,
             location_name=camera.location_name,
             display_url=display_url,
-            organization_id=camera.organization_id,
             alert_on_unknown=camera.alert_on_unknown,
         )
 
@@ -742,7 +700,6 @@ class StreamManager:
         *,
         camera_id: int,
         user_id: int | None,
-        organization_id: int | None,
         camera_location: str,
         score: float,
         snapshot_path: str | None,
@@ -758,7 +715,6 @@ class StreamManager:
         payload = {
             "camera_id": camera_id,
             "user_id": user_id,
-            "organization_id": organization_id,
             "confidence_score": max(0.0, min(1.0, float(score))),
             "is_known": is_known,
             "event_type": event_type,
@@ -809,23 +765,6 @@ class StreamManager:
             is_known,
             event_type,
         )
-
-        # Dispatch webhook if the organization has one configured.
-        if organization_id is not None:
-            webhook_url = self._get_webhook_url(organization_id)
-            if webhook_url:
-                event = build_event(
-                    event_type=event_type,
-                    organization_id=organization_id,
-                    camera_id=camera_id,
-                    location_name=camera_location,
-                    subject_name=subject_name,
-                    subject_id=user_id,
-                    status_tag=status_tag,
-                    metadata_json=metadata_json,
-                    confidence_score=score,
-                )
-                self._event_dispatcher.dispatch(webhook_url, event)
 
     # ------------------------------------------------------------------
     # Runtime / MJPEG helpers

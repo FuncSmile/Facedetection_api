@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Application
     # ------------------------------------------------------------------
-    app_name: str = "Multi-CCTV Face Recognition API"
+    app_name: str = "Coding Bee Face Recognition API"
     app_version: str = "1.0.0"
     environment: Literal["development", "production", "test"] = "development"
     debug: bool = True

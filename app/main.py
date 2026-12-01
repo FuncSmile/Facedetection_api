@@ -12,7 +12,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
-from app.api import cameras, health, logs, organizations, users
+from app.api import activities, cameras, courses, health, logs, users
 from app.config import settings
 from app.database import SessionLocal, init_db
 from app.middleware import RequestSizeLimitMiddleware, SecurityHeadersMiddleware
@@ -93,7 +93,6 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Startup warmup disabled; models load on the first frame.")
 
-    manager.refresh_org_webhooks()
     manager.sync(list(cameras_list))
     logger.info(
         "%s v%s started in %s mode. Docs: %s",
@@ -126,14 +125,15 @@ app = FastAPI(
     debug=False,
     swagger_ui_parameters={"persistAuthorization": True},
     openapi_tags=[
-        {"name": "Organizations", "description": "Multi-tenant organization (institution) management."},
         {"name": "Users", "description": "Profiles and multi-pose face enrollment."},
         {"name": "Cameras", "description": "Camera CRUD, connection probes, live MJPEG."},
+        {"name": "Courses", "description": "Course and learning focus management."},
+        {"name": "Student Activities", "description": "Student learning activity reports."},
         {"name": "Detection Logs", "description": "History, statistics, snapshots."},
         {"name": "Health", "description": "Liveness and AI worker readiness."},
         {"name": "Info", "description": "Service metadata."},
     ],
-    contact={"name": "Face Recognition Backend"},
+    contact={"name": "Coding Bee Face Recognition"},
     license_info={"name": "Academic / Research Use"},
 )
 
@@ -159,9 +159,10 @@ if API_PREFIX and not API_PREFIX.startswith("/"):
     API_PREFIX = f"/{API_PREFIX}"
 API_PREFIX = "" if API_PREFIX == "/" else API_PREFIX.rstrip("/")
 
-app.include_router(organizations.router, prefix=API_PREFIX)
 app.include_router(users.router, prefix=API_PREFIX)
 app.include_router(cameras.router, prefix=API_PREFIX)
+app.include_router(courses.router, prefix=API_PREFIX)
+app.include_router(activities.router, prefix=API_PREFIX)
 app.include_router(logs.router, prefix=API_PREFIX)
 app.include_router(health.router, prefix=API_PREFIX)
 
@@ -194,11 +195,12 @@ def root() -> ApiInfoResponse:
         endpoints={
             "docs": settings.docs_url or "",
             "health": f"{prefix}/health",
-            "organizations": f"{prefix}/organizations",
             "register_user": f"{prefix}/users/register",
             "list_users": f"{prefix}/users",
             "list_cameras": f"{prefix}/cameras",
             "test_camera": f"{prefix}/cameras/test-connection",
+            "courses": f"{prefix}/courses",
+            "activities": f"{prefix}/activities",
             "logs": f"{prefix}/logs",
             "stats": f"{prefix}/logs/stats",
         },

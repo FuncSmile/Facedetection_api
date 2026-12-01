@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy import distinct, func, select
 
-from app.api.deps import AuthDep, AuthFlexibleDep, DbSession, resolve_org_scope
+from app.api.deps import AuthDep, AuthFlexibleDep, DbSession
 from app.config import settings
 from app.models import Camera, DetectionLog, User
 from app.schemas import (
@@ -45,7 +45,6 @@ def list_logs(
     auth: AuthDep,
     camera_id: Annotated[int | None, Query(ge=1)] = None,
     user_id: Annotated[int | None, Query(ge=1)] = None,
-    organization_id: Annotated[int | None, Query(ge=1)] = None,
     event_type: Annotated[str | None, Query(max_length=32)] = None,
     known: Annotated[bool | None, Query(description="true = known, false = unknown")] = None,
     start_time: Annotated[datetime | None, Query()] = None,
@@ -66,9 +65,6 @@ def list_logs(
         filters.append(DetectionLog.camera_id == camera_id)
     if user_id is not None:
         filters.append(DetectionLog.user_id == user_id)
-    organization_id = resolve_org_scope(auth, organization_id)
-    if organization_id is not None:
-        filters.append(DetectionLog.organization_id == organization_id)
     if event_type is not None:
         filters.append(DetectionLog.event_type == event_type.strip().upper())
     if known is not None:
@@ -92,7 +88,6 @@ def list_logs(
     items = [
         DetectionLogOut(
             id=log.id,
-            organization_id=log.organization_id,
             user_id=log.user_id,
             user_name=user_name,
             camera_id=log.camera_id,
@@ -128,13 +123,9 @@ def detection_stats(
     db: DbSession,
     auth: AuthDep,
     period_hours: Annotated[int, Query(ge=1, le=720)] = 24,
-    organization_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> DetectionStatsResponse:
     since = utcnow() - timedelta(hours=period_hours)
     base_filters = [DetectionLog.detected_at >= since]
-    organization_id = resolve_org_scope(auth, organization_id)
-    if organization_id is not None:
-        base_filters.append(DetectionLog.organization_id == organization_id)
 
     total = db.scalar(
         select(func.count(DetectionLog.id)).where(*base_filters)
@@ -206,7 +197,6 @@ def get_log_snapshot(
     if (
         log is None
         or not log.snapshot_path
-        or (not auth.is_admin and log.organization_id != auth.organization_id)
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Snapshot not found")
 

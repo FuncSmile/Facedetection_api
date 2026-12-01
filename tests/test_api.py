@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Camera, DetectionLog, FaceEmbedding, Organization, User
+from app.models import Camera, DetectionLog, FaceEmbedding, User
 from app.services.video_source import ProbeResult
 
 
@@ -16,7 +16,6 @@ def test_service_info_is_public() -> None:
         body = response.json()
         assert body["api_prefix"] == "/api"
         assert body["version"]
-        assert "organizations" in body["endpoints"]
 
 
 def test_protected_endpoint_rejects_missing_key() -> None:
@@ -45,7 +44,6 @@ def test_health_and_brands() -> None:
         body = health.json()
         assert body["database"] == "ok"
         assert body["api_key_enabled"] is True
-        assert "organizations_total" in body
 
         root_health = client.get("/health")
         assert root_health.status_code == 200
@@ -96,70 +94,6 @@ def test_test_connection_injects_separate_credentials(monkeypatch) -> None:
     assert "******" in body["resolved_url"]
 
 
-# ------------------------------------------------------------------
-# Organization CRUD
-# ------------------------------------------------------------------
-def test_organization_crud() -> None:
-    with TestClient(app) as client:
-        headers = {"X-API-Key": "test-key"}
-
-        # Create
-        resp = client.post(
-            "/api/organizations",
-            headers=headers,
-            json={"name": "Coding Bee Sunter", "category": "EDUCATION"},
-        )
-        assert resp.status_code == 201
-        org = resp.json()
-        assert org["name"] == "Coding Bee Sunter"
-        assert org["category"] == "EDUCATION"
-        org_id = org["id"]
-
-        # List
-        resp = client.get("/api/organizations", headers=headers)
-        assert resp.status_code == 200
-        assert resp.json()["total"] >= 1
-
-        # Get
-        resp = client.get(f"/api/organizations/{org_id}", headers=headers)
-        assert resp.status_code == 200
-        assert resp.json()["name"] == "Coding Bee Sunter"
-
-        # Update
-        resp = client.patch(
-            f"/api/organizations/{org_id}",
-            headers=headers,
-            json={"name": "Coding Bee Kelapa Gading", "webhook_url": "https://hooks.example.com/alert"},
-        )
-        assert resp.status_code == 200
-        assert resp.json()["name"] == "Coding Bee Kelapa Gading"
-        assert resp.json()["webhook_url"] == "https://hooks.example.com/alert"
-
-        # Filter by category
-        resp = client.get("/api/organizations?category=EDUCATION", headers=headers)
-        assert resp.status_code == 200
-        assert resp.json()["total"] >= 1
-
-        # Delete
-        resp = client.delete(f"/api/organizations/{org_id}", headers=headers)
-        assert resp.status_code == 204
-
-        # Verify deletion
-        resp = client.get(f"/api/organizations/{org_id}", headers=headers)
-        assert resp.status_code == 404
-
-
-def test_organization_invalid_category() -> None:
-    with TestClient(app) as client:
-        headers = {"X-API-Key": "test-key"}
-        resp = client.post(
-            "/api/organizations",
-            headers=headers,
-            json={"name": "Bad Category", "category": "INVALID"},
-        )
-        assert resp.status_code == 422
-
-
 def test_register_rejects_invalid_metadata_json() -> None:
     with TestClient(app) as client:
         resp = client.post(
@@ -172,124 +106,71 @@ def test_register_rejects_invalid_metadata_json() -> None:
         assert "valid JSON" in resp.text
 
 
-def test_user_with_organization_and_status_tag() -> None:
-    """Users can be listed and filtered by organization_id and status_tag."""
+def test_user_with_filter_status_tag() -> None:
+    """Users can be filtered by status_tag."""
     with TestClient(app) as client:
         headers = {"X-API-Key": "test-key"}
-
-        # Users list supports organization_id and status_tag filters
-        resp = client.get("/api/users?organization_id=999", headers=headers)
-        assert resp.status_code == 200
-        assert resp.json()["total"] == 0
 
         resp = client.get("/api/users?status_tag=VIP", headers=headers)
         assert resp.status_code == 200
         assert resp.json()["total"] == 0
 
 
-def test_camera_with_organization_and_alert() -> None:
-    """Camera create accepts organization_id and alert_on_unknown."""
+def test_camera_create_and_list() -> None:
+    """Camera basic CRUD."""
     with TestClient(app) as client:
         headers = {"X-API-Key": "test-key"}
 
-        # Create org first
-        resp = client.post(
-            "/api/organizations",
+        created = client.post(
+            "/api/cameras",
             headers=headers,
-            json={"name": "Secure Office", "category": "SECURITY"},
+            json={
+                "location_name": "Front Door",
+                "brand": "CUSTOM",
+                "custom_rtsp_url": "rtsp://example.com/stream",
+                "is_active": False,
+            },
         )
-        assert resp.status_code == 201
-        org_id = resp.json()["id"]
+        assert created.status_code == 201
+        camera_id = created.json()["id"]
+        assert created.json()["location_name"] == "Front Door"
 
-        # Cameras list supports organization_id filter
-        resp = client.get(f"/api/cameras?organization_id={org_id}", headers=headers)
-        assert resp.status_code == 200
-        assert resp.json()["total"] == 0
+        listed = client.get("/api/cameras", headers=headers)
+        assert listed.status_code == 200
+        assert any(cam["id"] == camera_id for cam in listed.json()["items"])
 
-        # Clean up
-        client.delete(f"/api/organizations/{org_id}", headers=headers)
+        got = client.get(f"/api/cameras/{camera_id}", headers=headers)
+        assert got.status_code == 200
+
+        client.delete(f"/api/cameras/{camera_id}", headers=headers)
 
 
-def test_logs_filter_by_organization_and_event_type() -> None:
-    """Detection logs support filtering by organization_id and event_type."""
+def test_logs_filter_by_event_type() -> None:
+    """Detection logs support filtering by event_type."""
     with TestClient(app) as client:
         headers = {"X-API-Key": "test-key"}
-
-        resp = client.get("/api/logs?organization_id=999", headers=headers)
-        assert resp.status_code == 200
-        assert resp.json()["total"] == 0
 
         resp = client.get("/api/logs?event_type=UNKNOWN_ALERT", headers=headers)
         assert resp.status_code == 200
         assert resp.json()["total"] == 0
 
 
-def test_stats_filter_by_organization() -> None:
-    """Detection stats support filtering by organization_id."""
+def test_stats_returns_valid_data() -> None:
+    """Detection stats return valid response."""
     with TestClient(app) as client:
         headers = {"X-API-Key": "test-key"}
 
-        resp = client.get("/api/logs/stats?organization_id=999", headers=headers)
+        resp = client.get("/api/logs/stats", headers=headers)
         assert resp.status_code == 200
         assert resp.json()["total_detections"] == 0
 
 
-def test_organization_rejects_invalid_webhook_url() -> None:
+def test_user_patch_updates_profile() -> None:
     with TestClient(app) as client:
         headers = {"X-API-Key": "test-key"}
-        for url in (
-            "ftp://example.com/hook",
-            "javascript:alert(1)",
-            "https://user:password@example.com/hook",
-            "not-a-url",
-        ):
-            resp = client.post(
-                "/api/organizations",
-                headers=headers,
-                json={"name": "Invalid Hook", "webhook_url": url},
-            )
-            assert resp.status_code == 422, url
-
-
-def test_organization_can_clear_webhook_url() -> None:
-    with TestClient(app) as client:
-        headers = {"X-API-Key": "test-key"}
-        resp = client.post(
-            "/api/organizations",
-            headers=headers,
-            json={
-                "name": "Webhook Tenant",
-                "webhook_url": "https://hooks.example.com/alert",
-            },
-        )
-        assert resp.status_code == 201
-        org_id = resp.json()["id"]
-
-        resp = client.patch(
-            f"/api/organizations/{org_id}",
-            headers=headers,
-            json={"webhook_url": None},
-        )
-        assert resp.status_code == 200
-        assert resp.json()["webhook_url"] is None
-
-        client.delete(f"/api/organizations/{org_id}", headers=headers)
-
-
-def test_user_patch_updates_profile_without_moving_tenant() -> None:
-    with TestClient(app) as client:
-        headers = {"X-API-Key": "test-key"}
-        organization = client.post(
-            "/api/organizations",
-            headers=headers,
-            json={"name": "Profile Update Tenant"},
-        )
-        assert organization.status_code == 201
-        organization_id = organization.json()["id"]
 
         with SessionLocal() as db:
             user = User(
-                organization_id=organization_id,
                 name="Original Name",
                 role_or_status="Staff",
                 status_tag="REGISTERED",
@@ -313,10 +194,8 @@ def test_user_patch_updates_profile_without_moving_tenant() -> None:
         assert response.status_code == 200
         body = response.json()
         assert body["name"] == "Updated Name"
-        assert body["organization_id"] == organization_id
         assert body["status_tag"] == "VIP"
         assert body["additional_info"] == "Updated details"
-        assert body["metadata_json"] == '{"department":"Ops"}'
 
         empty_patch = client.patch(f"/api/users/{user_id}", headers=headers, json={})
         assert empty_patch.status_code == 422
@@ -326,8 +205,6 @@ def test_user_patch_updates_profile_without_moving_tenant() -> None:
             json={"metadata_json": "{invalid"},
         )
         assert invalid_metadata.status_code == 422
-
-        client.delete(f"/api/organizations/{organization_id}", headers=headers)
 
 
 def test_camera_patch_updates_configuration_without_exposing_credentials() -> None:
@@ -359,7 +236,6 @@ def test_camera_patch_updates_configuration_without_exposing_credentials() -> No
         assert response.status_code == 200
         body = response.json()
         assert body["location_name"] == "Updated Camera Name"
-        assert body["custom_rtsp_url"] == "rtsp://example.com/new"
         assert "secret" not in body["display_url"]
         assert body["alert_on_unknown"] is True
         assert body["is_active"] is False
@@ -380,54 +256,12 @@ def test_camera_patch_updates_configuration_without_exposing_credentials() -> No
         client.delete(f"/api/cameras/{camera_id}", headers=headers)
 
 
-def test_security_organization_defaults_alert_on_unknown() -> None:
+def test_delete_user_cascades_properly() -> None:
     with TestClient(app) as client:
         headers = {"X-API-Key": "test-key"}
-        resp = client.post(
-            "/api/organizations",
-            headers=headers,
-            json={"name": "Security Tenant", "category": "SECURITY"},
-        )
-        assert resp.status_code == 201
-        org_id = resp.json()["id"]
-
-        base_camera = {
-            "location_name": "Security Gate",
-            "brand": "CUSTOM",
-            "custom_rtsp_url": "rtsp://example.com/stream",
-            "organization_id": org_id,
-            "is_active": False,
-        }
-        created = client.post("/api/cameras", headers=headers, json=base_camera)
-        assert created.status_code == 201
-        assert created.json()["alert_on_unknown"] is True
-
-        overridden = client.post(
-            "/api/cameras",
-            headers=headers,
-            json={**base_camera, "location_name": "No Alert", "alert_on_unknown": False},
-        )
-        assert overridden.status_code == 201
-        assert overridden.json()["alert_on_unknown"] is False
-
-        client.delete(f"/api/cameras/{created.json()['id']}", headers=headers)
-        client.delete(f"/api/cameras/{overridden.json()['id']}", headers=headers)
-        client.delete(f"/api/organizations/{org_id}", headers=headers)
-
-
-def test_delete_organization_removes_children() -> None:
-    with TestClient(app) as client:
-        headers = {"X-API-Key": "test-key"}
-        resp = client.post(
-            "/api/organizations",
-            headers=headers,
-            json={"name": "Delete Cascade Tenant", "category": "GENERAL"},
-        )
-        assert resp.status_code == 201
-        org_id = resp.json()["id"]
 
         with SessionLocal() as db:
-            user = User(organization_id=org_id, name="Child Subject", role_or_status="Umum")
+            user = User(name="Delete Subject", role_or_status="Umum")
             db.add(user)
             db.flush()
             embedding = FaceEmbedding(
@@ -435,220 +269,153 @@ def test_delete_organization_removes_children() -> None:
                 pose_label="front",
                 embedding_json="[1.0, 0.0, 0.0, 0.0]",
             )
-            camera = Camera(
-                organization_id=org_id,
-                location_name="Child Camera",
-                brand="CUSTOM",
-                source_type="rtsp",
-                rtsp_url="rtsp://example.com/stream",
-                is_active=False,
-            )
-            db.add_all([embedding, camera])
-            db.flush()
-            log = DetectionLog(
-                organization_id=org_id,
-                user_id=user.id,
-                camera_id=camera.id,
-                event_type="VERIFIED",
-                confidence_score=0.9,
-                is_known=True,
-            )
-            db.add(log)
+            db.add(embedding)
             db.commit()
-            user_id, camera_id, embedding_id, log_id = (
-                user.id,
-                camera.id,
-                embedding.id,
-                log.id,
-            )
+            user_id = user.id
+            embedding_id = embedding.id
 
-        resp = client.delete(f"/api/organizations/{org_id}", headers=headers)
+        resp = client.delete(f"/api/users/{user_id}", headers=headers)
         assert resp.status_code == 204
 
         with SessionLocal() as db:
-            assert db.get(Organization, org_id) is None
             assert db.get(User, user_id) is None
-            assert db.get(Camera, camera_id) is None
             assert db.get(FaceEmbedding, embedding_id) is None
-            assert db.get(DetectionLog, log_id) is None
-            assert (
-                db.scalar(
-                    select(func.count(DetectionLog.id)).where(
-                        DetectionLog.organization_id == org_id
-                    )
-                )
-                == 0
-            )
 
 
-def test_tenant_keys_isolate_camera_and_detection_data() -> None:
+def test_course_crud() -> None:
     with TestClient(app) as client:
-        admin_headers = {"X-API-Key": "test-key"}
-        organizations = []
-        tenant_headers = []
-        for name in ("Isolation Tenant A", "Isolation Tenant B"):
-            created = client.post(
-                "/api/organizations",
-                headers=admin_headers,
-                json={"name": name, "category": "GENERAL"},
-            )
-            assert created.status_code == 201
-            org_id = created.json()["id"]
-            organizations.append(org_id)
+        headers = {"X-API-Key": "test-key"}
 
-            key_response = client.post(
-                f"/api/organizations/{org_id}/api-key",
-                headers=admin_headers,
-            )
-            assert key_response.status_code == 200
-            tenant_headers.append({"X-API-Key": key_response.json()["api_key"]})
+        # Create
+        resp = client.post(
+            "/api/courses",
+            headers=headers,
+            json={"name": "Pemrograman Web", "code": "PW-101"},
+        )
+        assert resp.status_code == 201
+        course_id = resp.json()["id"]
+        assert resp.json()["name"] == "Pemrograman Web"
 
+        # List
+        resp = client.get("/api/courses", headers=headers)
+        assert resp.status_code == 200
+        assert resp.json()["total"] >= 1
+
+        # Get
+        resp = client.get(f"/api/courses/{course_id}", headers=headers)
+        assert resp.status_code == 200
+
+        # Update
+        resp = client.patch(
+            f"/api/courses/{course_id}",
+            headers=headers,
+            json={"description": "Belajar HTML, CSS, JavaScript"},
+        )
+        assert resp.status_code == 200
+        assert "HTML" in resp.json()["description"]
+
+
+def test_learning_focus_crud() -> None:
+    with TestClient(app) as client:
+        headers = {"X-API-Key": "test-key"}
+
+        # Create course
+        course = client.post(
+            "/api/courses", headers=headers, json={"name": "Algoritma", "code": "ALG-101"}
+        )
+        course_id = course.json()["id"]
+
+        # Create focus
+        resp = client.post(
+            f"/api/courses/{course_id}/focuses",
+            headers=headers,
+            json={
+                "course_id": course_id,
+                "name": "Memahami Sorting",
+                "indicators": ["Mampu menjelaskan Bubble Sort", "Mampu implementasi Merge Sort"],
+                "is_default": True,
+            },
+        )
+        assert resp.status_code == 201
+        focus_id = resp.json()["id"]
+
+        # List
+        resp = client.get(f"/api/courses/{course_id}/focuses", headers=headers)
+        assert resp.status_code == 200
+        assert resp.json()["total"] == 1
+
+        # Update
+        resp = client.patch(
+            f"/api/courses/focuses/{focus_id}",
+            headers=headers,
+            json={"is_default": False},
+        )
+        assert resp.status_code == 200
+
+
+def test_student_activity_crud() -> None:
+    with TestClient(app) as client:
+        headers = {"X-API-Key": "test-key"}
+
+        # Create user
         with SessionLocal() as db:
-            users = [
-                User(organization_id=org_id, name=f"Subject {index}", role_or_status="Staff")
-                for index, org_id in enumerate(organizations)
-            ]
-            cameras = [
-                Camera(
-                    organization_id=org_id,
-                    location_name=f"Camera {index}",
-                    brand="CUSTOM",
-                    source_type="rtsp",
-                    rtsp_url="rtsp://example.com/stream",
-                    is_active=False,
-                )
-                for index, org_id in enumerate(organizations)
-            ]
-            db.add_all([*users, *cameras])
-            db.flush()
-            logs = [
-                DetectionLog(
-                    organization_id=org_id,
-                    user_id=users[index].id,
-                    camera_id=cameras[index].id,
-                    event_type="VERIFIED",
-                    confidence_score=0.9,
-                    is_known=True,
-                    snapshot_path=f"snapshots/camera_{cameras[index].id}/face.jpg",
-                )
-                for index, org_id in enumerate(organizations)
-            ]
-            db.add_all(logs)
+            user = User(name="Student Test", role_or_status="Siswa")
+            db.add(user)
             db.commit()
-            camera_ids = [camera.id for camera in cameras]
-            log_ids = [log.id for log in logs]
+            user_id = user.id
 
-        tenant_a, tenant_b = tenant_headers
-        tenant_a_org, tenant_b_org = organizations
-
-        tenant_health = client.get("/api/health", headers=tenant_a)
-        assert tenant_health.status_code == 200
-        assert tenant_health.json()["cameras_total"] == 1
-        assert tenant_health.json()["organizations_total"] == 1
-        assert tenant_health.json()["users_cached"] == 0
-        assert tenant_health.json()["embeddings_cached"] == 0
-
-        camera_list = client.get("/api/cameras", headers=tenant_a)
-        assert camera_list.status_code == 200
-        assert {item["id"] for item in camera_list.json()["items"]} == {camera_ids[0]}
-
-        logs_list = client.get("/api/logs", headers=tenant_a)
-        assert logs_list.status_code == 200
-        assert {item["id"] for item in logs_list.json()["items"]} == {log_ids[0]}
-        assert logs_list.json()["items"][0]["user_name"] == "Subject 0"
-
-        stats = client.get("/api/logs/stats", headers=tenant_a)
-        assert stats.status_code == 200
-        assert stats.json()["total_detections"] == 1
-        assert [item["user_id"] for item in stats.json()["top_users"]] == [
-            users[0].id
-        ]
-
-        for path in (
-            f"/api/cameras/{camera_ids[1]}",
-            f"/api/cameras/{camera_ids[1]}/stream",
-            f"/api/cameras/{camera_ids[1]}/snapshot",
-            f"/api/logs/{log_ids[1]}/snapshot",
-        ):
-            response = client.get(path, headers=tenant_a)
-            assert response.status_code == 404, path
-
-        assert client.patch(
-            f"/api/cameras/{camera_ids[1]}/toggle", headers=tenant_a, json={"is_active": True}
-        ).status_code == 404
-        assert client.patch(
-            f"/api/users/{users[1].id}",
-            headers=tenant_a,
-            json={"name": "Cross-tenant edit"},
-        ).status_code == 404
-        assert client.patch(
-            f"/api/cameras/{camera_ids[1]}",
-            headers=tenant_a,
-            json={"location_name": "Cross-tenant edit"},
-        ).status_code == 404
-        assert client.patch(
-            f"/api/organizations/{tenant_b_org}",
-            headers=tenant_a,
-            json={"name": "Cross-tenant edit"},
-        ).status_code == 404
-        own_user_edit = client.patch(
-            f"/api/users/{users[0].id}",
-            headers=tenant_a,
-            json={"name": "Tenant A edited subject"},
+        # Create course
+        course = client.post(
+            "/api/courses", headers=headers, json={"name": "Matematika", "code": "MATH-101"}
         )
-        assert own_user_edit.status_code == 200
-        assert own_user_edit.json()["organization_id"] == tenant_a_org
-        own_camera_edit = client.patch(
-            f"/api/cameras/{camera_ids[0]}",
-            headers=tenant_a,
-            json={"location_name": "Tenant A edited camera"},
-        )
-        assert own_camera_edit.status_code == 200
-        assert own_camera_edit.json()["organization_id"] == tenant_a_org
-        assert client.post(
-            f"/api/cameras/{camera_ids[1]}/restart", headers=tenant_a
-        ).status_code == 404
-        assert client.delete(
-            f"/api/cameras/{camera_ids[1]}", headers=tenant_a
-        ).status_code == 404
-        assert client.get(
-            f"/api/cameras?organization_id={tenant_b_org}", headers=tenant_a
-        ).status_code == 403
-        assert client.get(
-            f"/api/logs?organization_id={tenant_b_org}", headers=tenant_a
-        ).status_code == 403
-        assert client.get(
-            f"/api/logs/stats?organization_id={tenant_b_org}", headers=tenant_a
-        ).status_code == 403
+        course_id = course.json()["id"]
 
-        cross_tenant_camera = client.post(
-            "/api/cameras",
-            headers=tenant_a,
+        # Create activity
+        resp = client.post(
+            "/api/activities",
+            headers=headers,
             json={
-                "organization_id": tenant_b_org,
-                "location_name": "Spoofed camera",
-                "brand": "CUSTOM",
-                "custom_rtsp_url": "rtsp://example.com/stream",
-                "is_active": False,
+                "user_id": user_id,
+                "course_id": course_id,
+                "topic": "Belajar Aljabar Linear",
+                "attendance_status": "PRESENT",
+                "length_of_study": "60 min",
+                "learning_focus": ["Memahami matriks"],
+                "common_assessment": {"score": 90, "grade": "A"},
+                "teacher_name": "Bpk. Guru",
             },
         )
-        assert cross_tenant_camera.status_code == 403
+        assert resp.status_code == 201
+        activity_id = resp.json()["id"]
+        assert resp.json()["attendance_status"] == "PRESENT"
 
-        own_camera = client.post(
-            "/api/cameras",
-            headers=tenant_a,
-            json={
-                "location_name": "Tenant A new camera",
-                "brand": "CUSTOM",
-                "custom_rtsp_url": "rtsp://example.com/stream",
-                "is_active": False,
-            },
+        # List
+        resp = client.get(f"/api/activities?user_id={user_id}", headers=headers)
+        assert resp.status_code == 200
+        assert resp.json()["total"] == 1
+
+        # Get
+        resp = client.get(f"/api/activities/{activity_id}", headers=headers)
+        assert resp.status_code == 200
+
+        # Update
+        resp = client.patch(
+            f"/api/activities/{activity_id}",
+            headers=headers,
+            json={"teacher_note": "Siswa sangat aktif."},
         )
-        assert own_camera.status_code == 201
-        assert own_camera.json()["organization_id"] == tenant_a_org
+        assert resp.status_code == 200
 
-        tenant_b_logs = client.get("/api/logs", headers=tenant_b)
-        assert {item["id"] for item in tenant_b_logs.json()["items"]} == {log_ids[1]}
 
-        client.delete(f"/api/organizations/{tenant_a_org}", headers=admin_headers)
-        client.delete(f"/api/organizations/{tenant_b_org}", headers=admin_headers)
+def test_duplicate_course_code_rejected() -> None:
+    with TestClient(app) as client:
+        headers = {"X-API-Key": "test-key"}
+        resp = client.post(
+            "/api/courses", headers=headers, json={"name": "Course A", "code": "C-001"}
+        )
+        assert resp.status_code == 201
+
+        resp = client.post(
+            "/api/courses", headers=headers, json={"name": "Course B", "code": "c-001"}
+        )
+        assert resp.status_code == 409

@@ -1,15 +1,14 @@
 """Asynchronous webhook dispatcher for detection events.
 
-When an organization has a ``webhook_url`` configured, the dispatcher sends a
-JSON payload for every actionable detection (VERIFIED, UNKNOWN_ALERT,
-BLACKLIST_ALERT).  Dispatching runs in a background thread so that the camera
-worker is never blocked by slow HTTP endpoints.
+When a webhook URL is configured, the dispatcher sends a JSON payload for every
+actionable detection (VERIFIED, UNKNOWN_ALERT, BLACKLIST_ALERT).  Dispatching
+runs in a background thread so that the camera worker is never blocked by slow
+HTTP endpoints.
 
 Payload schema (POST, ``Content-Type: application/json``)::
 
     {
         "event_type":     "VERIFIED" | "UNKNOWN_ALERT" | "BLACKLIST_ALERT",
-        "organization_id": 1,
         "camera_id":       3,
         "location_name":  "Pintu Masuk",
         "subject_name":   "Muhamad Fadli" | null,
@@ -52,7 +51,6 @@ class WebhookEvent:
     """Immutable event payload ready for JSON serialization."""
 
     event_type: str
-    organization_id: int
     camera_id: int
     location_name: str
     subject_name: str | None
@@ -75,7 +73,6 @@ def _isoformat_z(value: datetime | None = None) -> str:
 def build_event(
     *,
     event_type: str,
-    organization_id: int,
     camera_id: int,
     location_name: str,
     subject_name: str | None = None,
@@ -88,7 +85,6 @@ def build_event(
     """Create a ``WebhookEvent`` with sane defaults."""
     return WebhookEvent(
         event_type=event_type,
-        organization_id=organization_id,
         camera_id=camera_id,
         location_name=location_name,
         subject_name=subject_name,
@@ -217,9 +213,8 @@ class EventDispatcher:
             self._queue.put_nowait((webhook_url, event))
         except queue.Full:
             logger.warning(
-                "Event dispatcher queue full — dropping %s event for org %s",
+                "Event dispatcher queue full — dropping %s event",
                 event.event_type,
-                event.organization_id,
             )
 
     # -- worker loop ---------------------------------------------------------
@@ -247,10 +242,9 @@ class EventDispatcher:
                 try:
                     _post(url, asdict(event), client)
                     logger.debug(
-                        "Webhook delivered: %s -> %s (org=%s, cam=%s)",
+                        "Webhook delivered: %s -> %s (cam=%s)",
                         event.event_type,
                         _safe_url(url),
-                        event.organization_id,
                         event.camera_id,
                     )
                 except Exception as exc:  # noqa: BLE001

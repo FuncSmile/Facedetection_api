@@ -20,14 +20,12 @@ from app.api.deps import (
     DbSession,
     EngineDep,
     ManagerDep,
-    resolve_org_scope,
 )
 from app.config import settings
 from app.models import (
     USER_STATUS_TAGS,
     DetectionLog,
     FaceEmbedding,
-    Organization,
     User,
 )
 from app.schemas import (
@@ -191,7 +189,6 @@ def _embedding_out(user_id: int, embedding: FaceEmbedding) -> EmbeddingOut:
 def _user_out(user: User, embedding_count: int) -> UserOut:
     return UserOut(
         id=user.id,
-        organization_id=user.organization_id,
         name=user.name,
         role_or_status=user.role_or_status,
         status_tag=user.status_tag,
@@ -217,8 +214,7 @@ def _user_detail(db, user: User) -> UserDetailOut:  # type: ignore[no-untyped-de
 
 def _get_user_or_404(db, user_id: int, auth: AuthContext) -> User:  # type: ignore[no-untyped-def]
     user = db.get(User, user_id)
-    # Cross-tenant reads return 404 so a tenant cannot probe other tenants' ids.
-    if user is None or (not auth.is_admin and user.organization_id != auth.organization_id):
+    if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     return user
 
@@ -249,7 +245,6 @@ async def register_user(
         str | None,
         Form(description="Optional comma-separated labels, e.g. front,left,right"),
     ] = None,
-    organization_id: Annotated[int | None, Form()] = None,
     status_tag: Annotated[str | None, Form(max_length=32)] = None,
     metadata_json: Annotated[str | None, Form(max_length=5000)] = None,
 ) -> UserDetailOut:
@@ -265,18 +260,6 @@ async def register_user(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Upload between 1 and {MAX_ENROLLMENT_FILES} face photos.",
         )
-
-    # Tenant keys cannot enroll a subject into a different organization.
-    organization_id = resolve_org_scope(auth, organization_id)
-
-    # Validate organization_id if provided.
-    if organization_id is not None:
-        org = db.get(Organization, organization_id)
-        if org is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Organization with id {organization_id} does not exist.",
-            )
 
     # Validate status_tag if provided.
     resolved_tag = "REGISTERED"
@@ -335,7 +318,6 @@ async def register_user(
         ) from exc
 
     user = User(
-        organization_id=organization_id,
         name=clean_name,
         role_or_status=(role_or_status or "Umum").strip() or "Umum",
         status_tag=resolved_tag,
@@ -394,20 +376,16 @@ def list_users(
     db: DbSession,
     auth: AuthDep,
     search: Annotated[str | None, Query(max_length=120)] = None,
-    organization_id: Annotated[int | None, Query(ge=1)] = None,
     status_tag: Annotated[str | None, Query(max_length=32)] = None,
     skip: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> UserListResponse:
     filters = []
-    organization_id = resolve_org_scope(auth, organization_id)
     if search:
         pattern = f"%{search.strip()}%"
         filters.append(
             or_(User.name.ilike(pattern), User.role_or_status.ilike(pattern))
         )
-    if organization_id is not None:
-        filters.append(User.organization_id == organization_id)
     if status_tag is not None:
         filters.append(User.status_tag == status_tag.strip().upper())
 
@@ -520,9 +498,8 @@ def get_enrollment_image(
     if embedding is None or embedding.user_id != user_id or not embedding.image_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
 
-    # Enrollment photos belong to the tenant that owns the subject.
     user = db.get(User, user_id)
-    if user is None or (not auth.is_admin and user.organization_id != auth.organization_id):
+    if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
 
     try:
@@ -572,7 +549,6 @@ def delete_user(user_id: int, db: DbSession, manager: ManagerDep, auth: AuthDep)
 
     try:
         manager.reload_embeddings(db)
-        # Keep an audit trail in the server log even though detection rows are preserved.
         logger.info("User %s deleted; detection logs kept with user_id=NULL at %s", user_id, utcnow())
     except Exception:  # noqa: BLE001
         logger.exception("User deleted but the face cache could not be reloaded")

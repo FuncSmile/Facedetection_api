@@ -1,15 +1,4 @@
-"""Pydantic request/response models (OpenAPI-friendly and integration friendly).
-
-Multi-tenant additions
-----------------------
-* ``Organization*`` schemas for the new ``organizations`` endpoint.
-* ``organization_id``, ``status_tag``, ``metadata_json`` added to user schemas.
-* ``organization_id``, ``alert_on_unknown`` added to camera schemas.
-* ``organization_id``, ``event_type`` added to detection log schemas.
-
-All new fields are **optional** so that clients that have not yet upgraded
-continue to work without changes.
-"""
+"""Pydantic request/response models (OpenAPI-friendly and integration friendly)."""
 
 from __future__ import annotations
 
@@ -43,94 +32,14 @@ UtcDateTime = Annotated[
 
 SourceType = Literal["rtsp", "http", "webcam"]
 CameraStatus = Literal["starting", "online", "reconnecting", "stopped", "error"]
-OrgCategory = Literal["EDUCATION", "BUSINESS", "SECURITY", "GENERAL"]
 EventType = Literal["VERIFIED", "UNKNOWN_ALERT", "BLACKLIST_ALERT"]
 UserStatusTag = Literal["REGISTERED", "ACTIVE", "VIP", "BLACKLIST", "VISITOR"]
+AttendanceStatus = Literal["PRESENT", "LATE", "ABSENT", "EXCUSED"]
+StudyDuration = Literal["< 30 min", "30 min", "45 min", "60 min", "90 min", "> 90 min"]
 
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-
-def _validate_webhook_url(value: str | None) -> str | None:
-    """Reject non-HTTP(S) webhook targets and embedded credentials."""
-    if value is None:
-        return None
-    candidate = value.strip()
-    if not candidate:
-        return None
-
-    try:
-        parsed = urlsplit(candidate)
-    except ValueError as exc:
-        raise ValueError("webhook_url is not a valid URL") from exc
-
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("webhook_url must be a valid http:// or https:// URL")
-    if parsed.username or parsed.password:
-        raise ValueError("webhook_url must not contain embedded credentials")
-    return candidate
-
-
-# ---------------------------------------------------------------------------
-# Organizations
-# ---------------------------------------------------------------------------
-class OrganizationCreate(ApiModel):
-    name: str = Field(min_length=1, max_length=120)
-    category: OrgCategory = "GENERAL"
-    webhook_url: str | None = Field(default=None, max_length=2000)
-
-    @field_validator("webhook_url")
-    @classmethod
-    def _check_webhook_url(cls, value: str | None) -> str | None:
-        return _validate_webhook_url(value)
-
-
-class OrganizationUpdate(ApiModel):
-    name: str | None = Field(default=None, min_length=1, max_length=120)
-    category: OrgCategory | None = None
-    webhook_url: str | None = Field(default=None, max_length=2000)
-
-    @field_validator("webhook_url")
-    @classmethod
-    def _check_webhook_url(cls, value: str | None) -> str | None:
-        return _validate_webhook_url(value)
-
-
-class OrganizationOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    name: str
-    category: str
-    webhook_url: str | None = None
-    user_count: int = 0
-    camera_count: int = 0
-    api_key_set: bool = False
-    api_key_hint: str | None = None
-    created_at: UtcDateTime
-
-
-class OrganizationDetailOut(OrganizationOut):
-    pass
-
-
-class OrganizationApiKeyOut(BaseModel):
-    """Returned once when a tenant key is generated or rotated."""
-
-    organization_id: int
-    api_key: str
-    api_key_hint: str
-    message: str = (
-        "Store this key now. It will not be shown again; only its hash is saved."
-    )
-
-
-class OrganizationListResponse(BaseModel):
-    items: list[OrganizationOut]
-    total: int
-    skip: int
-    limit: int
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +58,6 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    organization_id: int | None = None
     name: str
     role_or_status: str
     status_tag: str = "REGISTERED"
@@ -231,7 +139,6 @@ class CameraConnectionInput(ApiModel):
 
 class CameraCreate(CameraConnectionInput):
     location_name: str = Field(min_length=1, max_length=120)
-    organization_id: int | None = Field(default=None, ge=1)
     alert_on_unknown: bool = False
     is_active: bool = True
     verify_connection: bool = False
@@ -281,7 +188,6 @@ class CameraToggleRequest(ApiModel):
 
 class CameraOut(BaseModel):
     id: int
-    organization_id: int | None = None
     location_name: str
     brand: str
     source_type: SourceType
@@ -330,7 +236,6 @@ class BrandListResponse(BaseModel):
 # ---------------------------------------------------------------------------
 class DetectionLogOut(BaseModel):
     id: int
-    organization_id: int | None = None
     user_id: int | None = None
     user_name: str | None = None
     camera_id: int
@@ -374,6 +279,139 @@ class DetectionStatsResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Courses (Coding Bee)
+# ---------------------------------------------------------------------------
+class CourseCreate(ApiModel):
+    name: str = Field(min_length=1, max_length=200)
+    code: str = Field(min_length=1, max_length=50)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class CourseUpdate(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    code: str | None = Field(default=None, min_length=1, max_length=50)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class CourseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    code: str
+    description: str | None = None
+    created_at: UtcDateTime
+
+
+class CourseListResponse(BaseModel):
+    items: list[CourseOut]
+    total: int
+
+
+# ---------------------------------------------------------------------------
+# Learning Focus (Coding Bee)
+# ---------------------------------------------------------------------------
+class LearningFocusCreate(ApiModel):
+    course_id: int = Field(ge=1)
+    name: str = Field(min_length=1, max_length=200)
+    indicators: list[str] | None = Field(default=None, description="Array of indicator strings")
+    is_default: bool = False
+
+
+class LearningFocusUpdate(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    indicators: list[str] | None = None
+    is_default: bool | None = None
+
+
+class LearningFocusOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    course_id: int
+    course_name: str | None = None
+    name: str
+    indicators: list[str] | None = None
+    is_default: bool = False
+    created_at: UtcDateTime
+
+
+class LearningFocusListResponse(BaseModel):
+    items: list[LearningFocusOut]
+    total: int
+
+
+# ---------------------------------------------------------------------------
+# Student Activity (Coding Bee)
+# ---------------------------------------------------------------------------
+class StudentActivityCreate(ApiModel):
+    user_id: int = Field(ge=1)
+    course_id: int = Field(ge=1)
+    topic: str = Field(min_length=1, max_length=300)
+    activity_date: datetime | None = None
+    attendance_status: AttendanceStatus = "PRESENT"
+    length_of_study: StudyDuration = "60 min"
+    activity_description: str | None = Field(default=None, max_length=5000)
+    material_url: str | None = Field(default=None, max_length=2000)
+    project_url: str | None = Field(default=None, max_length=2000)
+    learning_focus: list[str] | None = None
+    common_assessment: dict | None = None
+    dynamic_assessment: dict | None = None
+    optional_assessment: dict | None = None
+    teacher_name: str = Field(default="", max_length=120)
+    teacher_note: str | None = Field(default=None, max_length=5000)
+
+
+class StudentActivityUpdate(ApiModel):
+    topic: str | None = Field(default=None, min_length=1, max_length=300)
+    activity_date: datetime | None = None
+    attendance_status: AttendanceStatus | None = None
+    length_of_study: StudyDuration | None = None
+    activity_description: str | None = Field(default=None, max_length=5000)
+    material_url: str | None = Field(default=None, max_length=2000)
+    project_url: str | None = Field(default=None, max_length=2000)
+    learning_focus: list[str] | None = None
+    common_assessment: dict | None = None
+    dynamic_assessment: dict | None = None
+    optional_assessment: dict | None = None
+    teacher_name: str | None = Field(default=None, max_length=120)
+    teacher_note: str | None = Field(default=None, max_length=5000)
+
+
+class StudentActivityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    user_name: str | None = None
+    course_id: int
+    course_name: str | None = None
+    topic: str
+    activity_date: UtcDateTime
+    attendance_status: str = "PRESENT"
+    attendance_confirmed_at: UtcDateTime | None = None
+    length_of_study: str = "60 min"
+    activity_description: str | None = None
+    material_url: str | None = None
+    project_url: str | None = None
+    learning_focus: list[str] | None = None
+    common_assessment: dict | None = None
+    dynamic_assessment: dict | None = None
+    optional_assessment: dict | None = None
+    teacher_name: str = ""
+    teacher_note: str | None = None
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
+
+
+class StudentActivityListResponse(BaseModel):
+    items: list[StudentActivityOut]
+    total: int
+    skip: int
+    limit: int
+
+
+# ---------------------------------------------------------------------------
 # Health / info
 # ---------------------------------------------------------------------------
 class HealthResponse(BaseModel):
@@ -391,7 +429,6 @@ class HealthResponse(BaseModel):
     cameras_total: int
     cameras_online: int
     cameras_reconnecting: int
-    organizations_total: int = 0
     time: UtcDateTime
 
 
