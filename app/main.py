@@ -12,7 +12,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
-from app.api import cameras, health, logs, organizations, users
+from app.api import cameras, health, logs, organizations, users, v1_models
 from app.config import settings
 from app.database import SessionLocal, init_db
 from app.middleware import RequestSizeLimitMiddleware, SecurityHeadersMiddleware
@@ -164,6 +164,8 @@ app.include_router(users.router, prefix=API_PREFIX)
 app.include_router(cameras.router, prefix=API_PREFIX)
 app.include_router(logs.router, prefix=API_PREFIX)
 app.include_router(health.router, prefix=API_PREFIX)
+app.include_router(v1_models.router, prefix="")
+app.include_router(v1_models.router, prefix=API_PREFIX)
 
 # Convenience probe for container/orchestrator health checks (not in OpenAPI).
 app.add_api_route(
